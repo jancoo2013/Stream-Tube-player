@@ -37,3 +37,16 @@ The application uses NewPipe Extractor and incorporates material from Stream Tub
 
 - [NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor)
 - [Stream Tube Desktop](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop)
+
+## Source and build verification / Исходники и сборка
+
+This repository contains the reviewed clean source snapshot of Stream Tube 1.6-beta6 (build 39). Use the **Stream Tube unsigned verification** workflow on the default branch to run tests, dependency and security checks and compile the unsigned APK. The workflow is manual only. Selecting `upload_unsigned` makes its unsigned build and verification files available as an Actions artifact. Permanent signing and final APK publication are separate from public CI.
+
+Здесь размещён проверенный снимок исходников версии 1.6-beta6 (build 39). Workflow **Stream Tube unsigned verification** запускается вручную и выполняет тесты, проверки зависимостей и безопасности, сборку неподписанного APK. Ключ постоянной подписи не хранится в публичном репозитории.
+
+[Installation and integrity verification / Установка и проверка](INSTALL.md)
+
+## Licensing / Лицензирование
+
+Project-owned source is distributed under GPL-3.0-or-later; third-party material retains its original licensing and copyright notices. See [GNU GPL v3](LICENSE), [Stream Tube Desktop MIT notice and attribution](third_party/stream-tube/README.md), and [NewPipeExtractor GPL v3 notice](android/extractor-lab/src/main/assets/licenses/NewPipeExtractor-GPL-3.0.txt). The corresponding source for each distributed APK and required third-party notices must accompany its release.
+

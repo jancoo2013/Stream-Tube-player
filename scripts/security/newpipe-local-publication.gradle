@@ -1,0 +1,12 @@
+// The app only resolves Java API and runtime variants from the local NewPipe build.
+// Keep documentation archives out of the module metadata used for APK verification.
+gradle.beforeProject { project ->
+    if (project.path == ':extractor') {
+        project.afterEvaluate {
+            def component = project.components.getByName('java')
+            ['javadocElements', 'sourcesElements'].each { name ->
+                component.withVariantsFromConfiguration(project.configurations.getByName(name)) { skip() }
+            }
+        }
+    }
+}

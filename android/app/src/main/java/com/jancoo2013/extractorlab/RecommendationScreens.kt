@@ -1,0 +1,319 @@
+package com.jancoo2013.extractorlab
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import com.jancoo2013.videoplayer.NavGlyph
+import androidx.compose.ui.Alignment
+
+internal fun homeRecommendationRows(snapshot: FeedSnapshot?, refresh: Int, previousFirst: String?): List<RecRow> {
+    val rows = snapshot?.rows.orEmpty()
+    if (refresh <= 0 || snapshot?.engine2Used == true) return rows
+    return if (snapshot?.importedTopicsActive == true)
+        rotateImportedRecommendationRows(rows) { it.hit.id() == previousFirst }
+    else rotateRecommendationRows(rows, refresh) { it.hit.id() == previousFirst }
+}
+
+/** True for a new refresh or changed preferences; returning from video must not rerun discovery. */
+internal fun shouldRunFeedRefresh(
+    refresh: Int, completedRefresh: Int, policySignature: Int, completedPolicySignature: Int,
+    online: Boolean
+): Boolean = online && (refresh != completedRefresh || policySignature != completedPolicySignature)
+
+internal enum class FeedStatus { LOADING, READY, EMPTY, PARTIAL, OFFLINE_EMPTY }
+internal fun feedStatus(loaded: Boolean, size: Int, refreshing: Boolean, failed: Boolean) = when {
+    !loaded || (refreshing && size==0) -> FeedStatus.LOADING
+    failed && size==0 -> FeedStatus.OFFLINE_EMPTY
+    failed -> FeedStatus.PARTIAL
+    size==0 -> FeedStatus.EMPTY
+    else -> FeedStatus.READY
+}
+
+@Composable
+internal fun RecCard(library: Library, row: RecRow, open: (LabProvider.Hit) -> Unit, enabled: Boolean, compact: Boolean = false) {
+    val hit = row.hit
+    var menu by remember(hit.id()) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val actions: @Composable () -> Unit = {
+    Box {
+        IconButton(onClick={ menu=true }) { NavGlyph("more", "Действия с видео") }
+        DropdownMenu(expanded=menu,onDismissRequest={ menu=false }) {
+            fun act(action: LibraryDb.() -> Unit) {
+                menu=false
+                scope.launch { library.change(action) }
+            }
+            DropdownMenuItem(text={Text("Не интересно")},onClick={
+                act { exclude("video",hit.id(),hit.title() ?: hit.id()) }
+            })
+            val channel = hit.channelId()
+            if(channel!=null) DropdownMenuItem(text={Text("Не рекомендовать этот канал")},onClick={
+                act { exclude("channel",channel,hit.channel() ?: channel) }
+            })
+            listOf(Shelf.LATER to "Смотреть позже",Shelf.FAVORITES to "В избранное").forEach { (s,label) ->
+                DropdownMenuItem(text={Text(label)},onClick={ act { if(s.key !in marked(hit.id())) toggle(s,hit) } })
+            }
+        }
+    }
+    }
+    if (compact) {
+        VideoCardLayout(hit, enabled, compact = true, reason = row.reason, actions = actions) { open(hit) }
+    } else Column {
+        VideoCard(hit,enabled) { open(hit) }
+        Row(Modifier.fillMaxWidth().padding(start=12.dp,end=4.dp),horizontalArrangement=Arrangement.SpaceBetween,
+            verticalAlignment=Alignment.CenterVertically) {
+            Text(row.reason,Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,
+                color=MaterialTheme.colorScheme.onSurfaceVariant)
+            actions()
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyListState,
+    open: (LabProvider.Hit, List<LabProvider.Hit>) -> Unit,
+    openRecommended: (LabProvider.Hit, List<LabProvider.Hit>) -> Unit = open,
+    playbackActive: Boolean = false) {
+    val revision by library.revision.collectAsState()
+    val viewingRevision by library.viewingRevision.collectAsState()
+    val policy by library.recPolicy.collectAsState()
+    SubscriptionDiscoveryUpdates(library, online && policy?.personal == true)
+    // Saved by the screen-level SaveableStateHolder across video/search/library navigation.
+    var refresh by rememberSaveable { mutableIntStateOf(0) }
+    var completedRefresh by rememberSaveable { mutableIntStateOf(-1) }
+    var completedPolicySignature by rememberSaveable { mutableIntStateOf(Int.MIN_VALUE) }
+    var completedTakeoutRevision by rememberSaveable { mutableLongStateOf(-1L) }
+    var rotationTakeoutRevision by rememberSaveable { mutableLongStateOf(-1L) }
+    // Capture the real displayed IDs before refresh, and retain them across navigation.
+    var previousPage by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var recentRefreshIds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val scope = rememberCoroutineScope()
+    var snapshot by remember(policy) { mutableStateOf<FeedSnapshot?>(null) }
+    var snapshotRevision by remember(policy) { mutableLongStateOf(-1L) }
+    var loading by remember { mutableStateOf(false) }
+    var partial by remember { mutableStateOf(false) }
+    var refreshMessage by rememberSaveable { mutableStateOf("") }
+    var limit by rememberSaveable { mutableIntStateOf(10) }
+    LaunchedEffect(revision,viewingRevision,policy,playbackActive) {
+        if (playbackActive && snapshot != null) return@LaunchedEffect
+        val (result, captured) = library.read {
+            val current = policy()
+            val feed = if (rotationTakeoutRevision == current.takeoutRevision && previousPage.isNotEmpty())
+                homeRefreshRecommendations(previousPage.toSet(), recentRefreshIds.toSet())
+            else recommendations()
+            feed to library.revision.value
+        }
+        snapshotFlow { !list.isScrollInProgress }.first { it }
+        if (library.revision.value == captured && library.recPolicy.value == policy) {
+            snapshot = result
+            snapshotRevision = captured
+        }
+    }
+    LaunchedEffect(refresh,online,policy) {
+        loading=false
+        val currentPolicy = policy ?: return@LaunchedEffect
+        if (!shouldRunFeedRefresh(refresh, completedRefresh, currentPolicy.hashCode(),
+                completedPolicySignature, online)) return@LaunchedEffect
+        val importRevision = currentPolicy.takeoutRevision.takeIf { it > 0 && it != completedTakeoutRevision }
+        val manual = importRevision == null && refresh > 0 && refresh != completedRefresh
+        loading=true
+        partial=false
+        refreshMessage=""
+        try {
+            val before = if (manual) previousPage.toList() else library.read {
+                recommendations().rows.take(10).map { it.hit.id() }
+            }
+            var result = refreshRecommendations(library, manual, importRevision = importRevision)
+            suspend fun readFeed() = library.read {
+                val current = policy()
+                val feed = if (rotationTakeoutRevision == current.takeoutRevision && previousPage.isNotEmpty())
+                    homeRefreshRecommendations(previousPage.toSet(), recentRefreshIds.toSet())
+                else recommendations()
+                feed to library.revision.value
+            }
+            var (refreshed, captured) = readFeed()
+            // Only an explicit click may spend a second bounded discovery batch,
+            // and only when the current eligible pool cannot replace one page.
+            // Existing request cooldowns and failure backoff still apply.
+            if (manual && result.requests > 0 && result.failures < result.requests &&
+                refreshed.rows.count { it.hit.id() !in before } < HOME_REFRESH_PAGE &&
+                library.recPolicy.value == currentPolicy) {
+                val extra = refreshRecommendations(library, true)
+                result = RefreshOutcome(result.requests + extra.requests, result.failures + extra.failures)
+                val updated = readFeed()
+                refreshed = updated.first
+                captured = updated.second
+            }
+            if (library.revision.value != captured || library.recPolicy.value != currentPolicy) return@LaunchedEffect
+            snapshot = refreshed
+            snapshotRevision = captured
+            val after = refreshed.rows.take(HOME_REFRESH_PAGE).map { it.hit.id() }
+            val changed = after.count { it !in before }
+            partial = result.failures > 0
+            refreshMessage=when {
+                manual && changed == 0 -> "Других подходящих видео пока нет. Состав ленты не изменился."
+                manual && result.requests == 0 -> "Других роликов в начале ленты: $changed из ${after.size} (из сохранённого каталога)."
+                manual && result.failures == result.requests -> "Источники недоступны. Других роликов из каталога: $changed из ${after.size}."
+                manual -> "Других роликов в начале ленты: $changed из ${after.size}." +
+                    if (result.failures > 0) " Часть источников недоступна." else ""
+                result.requests==0 -> ""
+                result.failures==result.requests -> "Не удалось получить новые видео. Показаны сохранённые рекомендации."
+                result.failures>0 -> "Лента обновлена частично."
+                else -> "Лента обновлена."
+            }
+        } catch(cancel: CancellationException) { throw cancel }
+        catch(_: Exception) { partial=true; refreshMessage="Не удалось обновить ленту. Сохранённые видео доступны." }
+        finally { loading=false }
+        // Only completed attempts are remembered; cancelled loads can retry on return.
+        completedRefresh=refresh
+        completedPolicySignature = currentPolicy.hashCode()
+        completedTakeoutRevision = currentPolicy.takeoutRevision
+    }
+    val renderedStamp = policy?.let { RecommendationStamp(it,snapshotRevision) }
+    val home = snapshot.takeIf { policy?.engine2Active() != true || snapshotRevision == revision }
+    val visibleRows = home?.rows.orEmpty()
+    val status=feedStatus(home!=null,home?.rows?.size ?: 0,loading,partial || home?.recentFailure==true)
+    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding=PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+        verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        item { HomePreferences(library, policy) }
+        item {
+            FlowRow(
+                Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
+                maxItemsInEachRow = 2,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Рекомендации", Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.titleLarge)
+                HomeRefreshButton(enabled = online && !loading && policy != null, onClick = {
+                    val displayed = visibleRows.take(limit).map { it.hit.id() }
+                    previousPage = ArrayList(displayed)
+                    val history = if (rotationTakeoutRevision == policy?.takeoutRevision) recentRefreshIds else emptyList()
+                    recentRefreshIds = rememberRefreshedIds(history, displayed)
+                    rotationTakeoutRevision = policy?.takeoutRevision ?: -1L
+                    refresh++; limit = HOME_REFRESH_PAGE
+                    scope.launch { list.scrollToItem(0) }
+                })
+            }
+            if(loading || status==FeedStatus.LOADING) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(refreshMessage.isNotEmpty()) Text(refreshMessage,style=MaterialTheme.typography.bodySmall)
+            else if(status==FeedStatus.PARTIAL || status==FeedStatus.OFFLINE_EMPTY) Text("Часть источников недоступна. Сохранённые видео доступны.")
+            if(!online) Text("Обновление временно недоступно.",style=MaterialTheme.typography.bodySmall)
+        }
+        if(home!=null) {
+            item {Text(if(home.personalized) "Рекомендации для тебя" else "Обзор видео",style=MaterialTheme.typography.titleMedium)}
+            if(status==FeedStatus.EMPTY || status==FeedStatus.OFFLINE_EMPTY) item {
+                Text(if(policy?.personal==true && policy?.manualTopics?.any { it.weight==100 }==true)
+                    "По выбранным темам пока нет видео. Обнови ленту или измени интересы."
+                    else "Пока нет подходящих рекомендаций. Обнови ленту или найди видео через поиск.")
+            }
+            val visible = visibleRows.take(limit)
+            val source = visibleRows.map { it.hit }
+            items(visible,key={it.hit.id()}) { row ->
+                RecCard(library, row, { hit ->
+                    if (renderedStamp?.current(library.recPolicy.value,library.revision.value) == true)
+                        openRecommended(hit, source)
+                }, true, compact = true)
+            }
+            if(visibleRows.size>limit) item {TextButton(onClick={limit+=10}) {Text("Ещё видео")}}
+            // Saved progress is not a recommendation and must not pin the top of the refreshed feed.
+            if(home.resume.isNotEmpty()) item {
+                Text("Продолжить просмотр",style=MaterialTheme.typography.titleMedium)
+            }
+            items(home.resume,key={"resume:"+it.id()}) { hit -> VideoCard(hit,true) { open(hit, home.resume) } }
+        }
+    }
+}
+
+@Composable
+internal fun rememberNextVideos(library: Library, current: LabProvider.Hit, related: List<LabProvider.Hit>,
+                        ready: Boolean): List<RecRow> {
+    val revision by library.revision.collectAsState()
+    val policy by library.recPolicy.collectAsState()
+    var rows by remember(current,related,ready,policy,if (policy?.engine2Active() == true) revision else 0L) { mutableStateOf(emptyList<RecRow>()) }
+    LaunchedEffect(current,related,revision,policy,ready) {
+        if(ready) {
+            val (result, captured) = library.read { recommendations(current,related).rows to library.revision.value }
+            if (library.revision.value == captured && library.recPolicy.value == policy && policy != null) {
+                val stamp = RecommendationStamp(requireNotNull(policy),captured)
+                rows = result.map { it.copy(stamp=stamp) }
+            }
+        }
+    }
+    return rows.takeIf { ready }.orEmpty()
+}
+
+@Composable
+internal fun PersonalizationSettings(library: Library, p: LearningPolicy, onChange: (LearningPolicy) -> Unit, showDiagnostics: Boolean) {
+    val revision by library.revision.collectAsState()
+    val scope=rememberCoroutineScope()
+    var reset by remember { mutableStateOf(false) }
+    var manage by remember { mutableStateOf("") }
+    var diagnostics by remember { mutableStateOf(false) }
+    val exclusions by produceState(emptyList<Triple<String,String,String>>(),revision,manage) {
+        if(manage.isNotEmpty()) value=library.read { exclusions().filter { it.first==manage } }
+    }
+    Text("Персонализация",style=MaterialTheme.typography.titleMedium)
+    Text("Темы и языки выбираются на главной странице.", style=MaterialTheme.typography.bodySmall)
+    Text("Профиль хранится на устройстве. При обновлении персональной ленты YouTube получает запросы по отдельным темам и каналам из твоих интересов.")
+    Option("Персональные рекомендации",p.personal) { onChange(p.copy(personal=it)) }
+    Text("При выключении персонализации ручные и изученные интересы не влияют на рекомендации. Языки и исключения действуют всегда.")
+    Option("Приостановить обучение",!p.learning) { onChange(p.copy(learning=!it)) }
+    Text("На паузе новые просмотры, запросы и сохранения не пополняют профиль. История и библиотека работают отдельно.")
+    ChoiceMenu("Доля новых каналов · "+(100*p.exploration).toInt()+"%",listOf(0,10,20,30,40),{ "$it%" }) {
+        onChange(p.copy(exploration=it/100.0))
+    }
+    TextButton(onClick={reset=true}) {Text("Сбросить изученные интересы")}
+    if(reset) AlertDialog(onDismissRequest={reset=false},title={Text("Сбросить интересы?")},
+        text={Text("Будут удалены сигналы обучения и персональные подборки. Ручные интересы, история, подписки, избранное, «Смотреть позже» и исключения сохранятся.")},
+        confirmButton={TextButton(onClick={reset=false; scope.launch { library.change { resetProfile() } }}) {Text("Сбросить")}},
+        dismissButton={TextButton(onClick={reset=false}) {Text("Отмена")}})
+    listOf("channel" to "Исключённые каналы","video" to "Скрытые видео").forEach { (type,label) ->
+        TextButton(onClick={manage=if(manage==type) "" else type}) {Text(label)}
+        if(manage==type) {
+            var limit by remember(type) { mutableIntStateOf(12) }
+            if(exclusions.isEmpty()) Text("Список пуст")
+            exclusions.take(limit).forEach { (_,id,name) ->
+                TextButton(onClick={scope.launch {library.change {
+                    execute("DELETE FROM rec_exclusions WHERE kind=? AND id=?",type,id)
+                }}}) { Text("Вернуть · $name") }
+            }
+            if(exclusions.size>limit) TextButton(onClick={limit+=12}) {Text("Показать ещё")}
+        }
+    }
+    if(showDiagnostics) TextButton(onClick={diagnostics=!diagnostics}) {Text("Диагностика рекомендаций")}
+    if(showDiagnostics && diagnostics) {
+        val report by produceState<FeedSnapshot?>(null,revision) { value=library.read { recommendations(includeTopicAudit = true) } }
+        report?.let {
+            Text("Наблюдений: "+it.observations+" · в кеше: "+it.cached+" · источники: "+it.sources)
+            Text("Темы (7 / 60 дней): "+it.topics.joinToString()+"\nКаналы: "+it.channels.joinToString())
+            Text("Отфильтровано: "+it.filtered+" · повторы: "+it.duplicates+
+                " · источников проверено за час: "+it.attempts)
+            it.topicAudit?.let { a ->
+                Text(if (a.skippedTopicBudget) "Тест классификатора: слишком много или некорректные ограничения."
+                    else "Тест классификатора: выборка ${a.sampled}/${a.eligiblePool}, полные описания ${a.completeMetadata}, " +
+                        "решения: внутри ${a.inside}, вне ${a.outside}, неизвестно ${a.uncertain}; " +
+                        "условно подходят ${a.hypotheticalPass}. На выдачу не влияет.")
+            }
+            if(it.lastSuccess>0) Text("Последнее обновление: "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it.lastSuccess)))
+            it.rows.take(3).forEach { row ->
+                Text(row.hit.title().orEmpty()+" · "+row.score.parts().entries.joinToString {
+                    e -> e.key+"="+"%.2f".format(java.util.Locale.ROOT,e.value)
+                },style=MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+

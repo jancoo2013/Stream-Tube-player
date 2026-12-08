@@ -1,0 +1,458 @@
+package com.jancoo2013.extractorlab
+
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.Callable
+import org.schabi.newpipe.extractor.Page
+import com.jancoo2013.extractorlab.RecommendationModel as Model
+
+private const val PUBLIC = "public:overview"
+internal const val REFRESH_BUDGET = 3
+internal data class RecRow(val hit: LabProvider.Hit, val reason: String, val score: Model.Score,
+    val stamp: RecommendationStamp? = null, val repeatWatch: Boolean = false)
+internal data class FeedSnapshot(val rows: List<RecRow>, val resume: List<LabProvider.Hit>, val personalized: Boolean,
+    val sources: Map<String,Int>, val cached: Int, val filtered: Int, val duplicates: Int, val lastSuccess: Long,
+    val observations: Int, val topics: List<String>, val channels: List<String>, val attempts: Int, val recentFailure: Boolean,
+    val importedTopicsActive: Boolean, val engine2Used: Boolean = false,
+    val topicAudit: Rec06TopicAudit? = null)
+
+private fun LabProvider.Hit.item(extra: String? = null, language: String? = null) =
+    Model.item(id(),channelId(),title(),extra ?: shortDescription(),language,duration(),publishedMs() ?: 0L,channel())
+
+private data class Cached(val hit: LabProvider.Hit, val source: String, val item: Model.Item, val snippet: String? = null)
+private fun LibraryDb.catalog(now: Long) = rows("""SELECT v.id,v.title,v.channel_name,v.thumbnail,
+    v.duration_s,v.views,v.published,v.channel_id,v.published_ms,v.rec_text,v.rec_language,c.source
+    FROM rec_cache c JOIN videos v ON v.id=c.video_id WHERE c.fetched>=? ORDER BY c.fetched DESC,c.rowid LIMIT $REC_CATALOG_MAX_ROWS""",
+    (now-REC_CATALOG_TTL_DAYS*DAY_MS).toString()) { c ->
+    val hit = LabProvider.Hit(c.getString(0),c.getString(1),c.getString(2),c.getString(3),
+        if(c.isNull(4)) -1 else c.getLong(4), if(c.isNull(5)) -1 else c.getLong(5),c.getString(6),
+        c.getString(7),if(c.isNull(8)) null else c.getLong(8))
+    Cached(hit,c.getString(11),hit.item(c.getString(9),c.getString(10)),c.getString(9))
+}
+// Round across each channel's newest upload before admitting a second or third upload.
+// Retain description/language evidence so hard exclusions see the same metadata as search candidates.
+private fun LibraryDb.subscriptionCatalog() = rows("""SELECT v.id,v.title,v.channel_name,v.thumbnail,
+    v.duration_s,v.views,v.published,v.channel_id,v.published_ms,v.rec_text,v.rec_language
+    FROM videos v JOIN feed f ON f.video_id=v.id JOIN subscriptions s ON s.id=f.channel_id
+    GROUP BY v.id ORDER BY min(f.ordinal),v.published_ms DESC,v.id LIMIT 600""") { c ->
+    val hit = LabProvider.Hit(c.getString(0),c.getString(1),c.getString(2),c.getString(3),
+        if(c.isNull(4)) -1 else c.getLong(4), if(c.isNull(5)) -1 else c.getLong(5),c.getString(6),
+        c.getString(7),if(c.isNull(8)) null else c.getLong(8),c.getString(9))
+    Cached(hit,"feed",hit.item(c.getString(9),c.getString(10)),c.getString(9))
+}
+internal fun LibraryDb.recommendations(current: LabProvider.Hit? = null, related: List<LabProvider.Hit> = emptyList(),
+                                       now: Long = System.currentTimeMillis(),
+                                       excludeIds: Set<String> = emptySet(),
+                                       previousPage: Set<String> = emptySet(),
+                                       includeTopicAudit: Boolean = false,
+                                       refreshExcludedIds: Set<String> = emptySet()): FeedSnapshot {
+    val settings = policy()
+    val data = learned(now,settings.personal,settings.takeoutRevision,
+        recentTopicPolicy = settings.takeIf { current == null && it.learning })
+    val eligibleImports = data.imported.withoutManualOverrides(settings.manualTopics).eligibleTopics(settings)
+    val localSubscriptions = if (settings.personal) subscriptions().map { it.id }.toSet() else emptySet()
+    val personalized = settings.personal && (localSubscriptions.isNotEmpty() || data.hasInterests || (current == null && settings.manualTopics.any { it.weight > 0 }) || ManualInterests.active(settings.manualTopics).isNotEmpty())
+    val exclusions = exclusions()
+    val blocked = exclusions.filter { it.first=="channel" }.map { it.second }.toSet()
+    val dismissed = exclusions.filter { it.first=="video" }.map { it.second }.toSet()
+    val resume = if (current != null) emptyList() else videos("""JOIN positions p ON p.video_id=v.id
+        JOIN history h ON h.video_id=v.id WHERE p.position_ms>0 AND (v.duration_s IS NULL OR p.position_ms<v.duration_s*1000)
+        AND NOT EXISTS (SELECT 1 FROM rec_exclusions x WHERE (x.kind='video' AND x.id=v.id)
+        OR (x.kind='channel' AND x.id=v.channel_id)) ORDER BY h.watched_ms DESC LIMIT 10""")
+    val hidden = dismissed + resume.map { it.id() } + excludeIds + listOfNotNull(current?.id())
+    val useEngine2 = settings.engine2Active()
+    val diversityManual = settings.manualTopics.filter { it.weight in 1..99 }
+    val diversityWeights = if (current == null && personalized) effectiveDiscoveryWeights(data, settings, now, blocked, dismissed)
+        else emptyMap()
+    val runtime = if (useEngine2) rec06Replay(settings, now, blocked, hidden) else null
+    val semanticSources = runtime?.queries().orEmpty().map(::semanticCacheKey).toSet()
+    val catalog = catalog(now)
+    val entries = mutableListOf<Cached>()
+    current?.let { hit -> related.take(30).forEach { entries += Cached(it,"related:"+hit.id(),it.item()) } }
+    for (entry in catalog) {
+        val source = entry.source
+        val eligible = when (source.substringBefore(':')) {
+            "public" -> true
+            "semantic-cache" -> useEngine2 && source in semanticSources
+            "manual" -> {
+                val topicId = ManualInterests.sourceTopic(source)
+                settings.personal && settings.manualTopics.any { it.id == topicId && it.weight > 0 }
+            }
+            "import-topic" -> source.substringAfterLast(':') in eligibleImports
+            "recent-topic" -> settings.learning && source.substringAfterLast(':') in diversityWeights
+            "related" -> source.substringAfter(':').let { it == current?.id() || it in data.seeds }
+            else -> data.hasInterests
+        }
+        if (eligible) entries += entry
+    }
+    if (localSubscriptions.isNotEmpty()) entries += subscriptionCatalog()
+    val groups = entries.groupBy { it.hit.id() }
+    val audioEvidence = if (useEngine2) emptyMap() else audioLanguageEvidence()
+    val languages = groups.mapValues { (id, matches) ->
+        val explicit = matches.firstOrNull { it.item.language().isNotBlank() }?.item?.language()
+        if (useEngine2) ContentLanguages.recommendationTitle(matches.first().hit.title())
+        else AudioChoices.best(audioEvidence[id], settings)
+            ?: ContentLanguages.infer(matches.first().hit.title(), explicit, matches.firstNotNullOfOrNull { it.snippet ?: it.hit.shortDescription() })
+    }
+    // Diagnostics only: inspect the pool before per-video topic filtering.
+    // Conflicting titles, hidden videos and blocked channels never become audit evidence.
+    val topicAudit = if (includeTopicAudit && useEngine2 && settings.hasAbsoluteRules()) {
+        val auditCandidates = groups.mapNotNull { (id, matches) ->
+            val hit = matches.first().hit
+            val language = languages[id]
+            if (id in hidden || !NetworkPolicy.validId(id) ||
+                matches.any { it.hit.title() != hit.title() || it.hit.channelId() != hit.channelId() } ||
+                hit.channelId() in blocked || (blocked.isNotEmpty() && hit.channelId().isNullOrBlank()) ||
+                (settings.languages.isNotEmpty() && language !in settings.languages)) null
+            else Rec06AuditCandidate(id,hit.title(),language)
+        }
+        Rec06ShadowClassifier.audit(auditCandidates,settings.manualTopics) {
+            topicMetadata(it.id,it.title,now)
+        }
+    } else null
+    val allowedGroups = groups.filterKeys {
+        // Presentation-only exclusion: do not discard the user's learning evidence.
+        if (current == null && it in refreshExcludedIds) false
+        else if (useEngine2) settings.admitsRecommendationLanguage(languages[it])
+        else ContentLanguages.allowed(languages[it], settings)
+    }
+    // Apply the repeat rule only to personalized home recommendations.
+    // Playback context and explicit searches/shelves remain unchanged.
+    val watchCounts = if (current == null && settings.personal) confirmedWatchCounts() else emptyMap()
+    val repeatIds = watchCounts.filterValues { it >= 2 }.keys
+    val singleIds = watchCounts.filterValues { it == 1 }.keys
+    val subscribed = localSubscriptions
+    val candidatesBeforeTopics = allowedGroups.values.map { matches ->
+        val entry = matches.maxByOrNull { it.item.words().size } ?: matches.first()
+        val item = if (eligibleImports.isEmpty()) entry.item else Model.withTopicTags(entry.item,
+            ManualInterests.importTopicStrengths(entry.item).filterKeys { it in eligibleImports })
+        Model.Candidate(item,entry.hit.channelId() in subscribed,entry.hit.id() in data.seen || entry.hit.id() in repeatIds,
+            matches.any { it.source.startsWith("related:") && (current==null || it.source=="related:"+current.id()) })
+    }
+    // Apply hard topic constraints BEFORE scoring. A ranking penalty could still
+    // leak excluded videos into the feed when fewer candidates are available.
+    val candidates = if (settings.personal) candidatesBeforeTopics.filter {
+        it.item().id() !in singleIds && ManualInterests.allowed(it.item(),settings.manualTopics)
+    } else candidatesBeforeTopics
+    val manualMatches = if(settings.personal) candidates.associate { it.item().id() to ManualInterests.match(it.item(),settings.manualTopics) } else emptyMap()
+    val diversityImports = diversityWeights.keys - diversityManual.map { it.id }.toSet()
+    val topicByVideo = if (diversityWeights.isEmpty()) emptyMap() else candidates.mapNotNull {
+        val item = it.item()
+        ManualInterests.diversityTopic(item, diversityManual, diversityImports)?.let { topic -> item.id() to topic }
+    }.toMap()
+    val topicSchedule = Model.TopicSchedule(diversityWeights, settings.epoch xor previousPage.hashCode().toLong())
+    val selection = if (runtime != null) {
+        val pool = candidates.map { candidate ->
+            val id = candidate.item().id()
+            val matches = groups.getValue(id)
+            val entry = matches.maxByOrNull { it.item.words().size } ?: matches.first()
+            Rec06PublicItem(candidate, com.jancoo2013.extractorlab.discovery.semantic.PublicVideoText(
+                entry.hit.title().orEmpty(), (entry.snippet ?: entry.hit.shortDescription()).orEmpty(),
+                entry.hit.channel().orEmpty(), languages[id]),
+                if (candidate.subscription()) "feed" else entry.source.substringBefore(':'))
+        }
+        runtime.rank(pool, data.profile, personalized, if (current == null) 60 else 8, previousPage, topicByVideo, topicSchedule, repeatIds)
+    } else Model.select(candidates,data.profile,current?.item(),personalized,
+        hidden,blocked,now,settings.exploration,if(current==null) 60 else 8, candidates.associate { it.item().id() to ContentLanguages.priority(languages[it.item().id()],settings) },
+        if(settings.languages.isEmpty()) emptyMap() else candidates.associate { it.item().id() to ContentLanguages.rank(languages[it.item().id()],settings) }, manualMatches.mapValues { it.value.adjustment }, topicByVideo, topicSchedule, repeatIds)
+    val rows = selection.rows().map {
+        val hit = groups.getValue(it.candidate().item().id()).first().hit
+        val reason = when(it.reason()) {
+            "semantic" -> "По твоим интересам"
+            "imported" -> "По интересам из YouTube"
+            "recent" -> "По недавним интересам"
+            "established" -> "По устойчивым интересам"
+            "subscription" -> "Из твоих подписок"
+            "channel" -> "Знакомый канал"
+            "related" -> if(current==null) "Похожее на видео из библиотеки" else "Похожее на это видео"
+            "similar" -> "Похожая тема"
+            "fresh" -> "Недавняя публикация"
+            "manual" -> ""
+            else -> ""
+        }
+        val languageLabel = if(settings.languages.isEmpty()) "" else {
+            val name = ContentLanguages.labels[languages[hit.id()]] ?: languages[hit.id()]
+            when {
+                name == null -> "Язык не определён"
+                useEngine2 -> "Язык названия: $name"
+                hit.id() in audioEvidence -> "Озвучка: $name"
+                else -> "Предположительно: $name"
+            }
+        }
+        val manualLabel = manualMatches[hit.id()]?.takeIf { it.adjustment>0.05 }?.label?.let { "Мой интерес: $it" }.orEmpty()
+        RecRow(hit,listOf(manualLabel,reason,languageLabel).filter { it.isNotBlank() }.joinToString(" · "),it,
+            repeatWatch = hit.id() in repeatIds)
+    }
+    val topics = data.localTerms.take(5).map { word ->
+        val key = "t:"+word
+        "%s %.2f / %.2f".format(java.util.Locale.ROOT,word,data.profile.recent[key] ?: 0.0,data.profile.longTerm[key] ?: 0.0)
+    }
+    return FeedSnapshot(rows,resume,personalized,
+        entries.groupingBy { it.source.substringBefore(':') }.eachCount(),catalog.size,
+        selection.excluded()+groups.size-allowedGroups.size+
+            (candidatesBeforeTopics.size-candidates.size),selection.duplicates(),rows("SELECT max(success) FROM rec_requests") { it.getLong(0) }.first(),
+        data.count,topics,data.profile.top("c:",4), recentSourcesAttempted(now), requestStates().any { (source,state) ->
+            val eligibleSource = when {
+                source.startsWith("import-topic:") -> source.substringAfterLast(':') in eligibleImports
+                source.startsWith("recent-topic:") -> settings.learning && source.substringAfterLast(':') in diversityWeights
+                else -> settings.personal || source.startsWith("public:")
+            }
+            eligibleSource && state.failures > 0 && !state.due(now, false)
+        }, eligibleImports.isNotEmpty(), useEngine2, topicAudit)
+}
+
+internal data class RequestState(val attempt: Long,val success: Long,val failures: Int) {
+    fun due(now: Long, manual: Boolean): Boolean {
+        val delay = if(failures>0) (5*60_000L) * (1L shl (failures-1).coerceIn(0,4))
+            else if(manual) 10_000L else 30*60_000L
+        return now < attempt || now-attempt >= delay
+    }
+}
+private fun LibraryDb.requestStates() = rows("SELECT source,attempt,success,failures FROM rec_requests") {
+    it.getString(0) to RequestState(it.getLong(1),it.getLong(2),it.getInt(3))
+}.toMap()
+// This is telemetry only, not an hourly request quota. Each source is counted once.
+private fun LibraryDb.recentSourcesAttempted(now: Long): Int =
+    rows("SELECT count(*) FROM rec_requests WHERE attempt>=? AND attempt<=?",
+        (now - 3_600_000L).toString(), now.toString()) { it.getInt(0) }.single()
+private fun LibraryDb.claim(source: String, epoch: Long, manual: Boolean, now: Long): Boolean = transaction {
+    if(policy().epoch != epoch || requestStates()[source]?.due(now,manual)==false) return@transaction false
+    execute("""INSERT INTO rec_requests VALUES(?,?,0,0)
+        ON CONFLICT(source) DO UPDATE SET attempt=excluded.attempt""",source,now)
+    execute("DELETE FROM rec_requests WHERE source IN (SELECT source FROM rec_requests ORDER BY attempt DESC,source LIMIT -1 OFFSET 512)")
+    true
+}
+private fun sources(data: Learned, policy: LearningPolicy): List<String> {
+    val terms = data.localTerms.filter { it.length >= 3 && !it.contains(' ') }
+    val channels = data.localChannels.filter(NetworkPolicy::validChannelId).filterNot { it in data.subscribed }
+    val ordinary = if(policy.personal) (terms.take(1).map { "topic:"+it } + channels.take(1).map { "channel:"+it } + PUBLIC +
+        terms.drop(1).take(2).map { "topic:"+it } +
+        channels.drop(1).take(3).map { "channel:"+it }).distinct() else listOf(PUBLIC)
+    if (policy.languages.isEmpty()) return ordinary
+    val buckets = policy.languages.map { language ->
+        val learned = if(policy.personal) terms.filter { ContentLanguages.infer(it,null)==language }.take(3) else emptyList()
+        (learned + ContentLanguages.starterQueries[language].orEmpty()).distinct().map {
+            "${if(it in learned) "topic" else "public"}:$language:$it"
+        }
+    }
+    val localized = (0 until (buckets.maxOfOrNull { it.size } ?: 0)).flatMap { i -> buckets.mapNotNull { it.getOrNull(i) } }
+    // First operation follows the primary language; include secondary languages early.
+    return (localized + ordinary.filter { it.startsWith("channel:") }).distinct()
+}
+
+private fun importedSources(data: ImportedSignals, policy: LearningPolicy): List<String> {
+    val languages = policy.languages.ifEmpty {
+        listOf(if (java.util.Locale.getDefault().language == "ru") "ru" else "en")
+    }.take(2)
+    val eligible = data.eligibleTopics(policy)
+    val topics = data.topics.entries.filter { it.key in eligible }
+        .sortedWith(compareByDescending<Map.Entry<String, ImportedWeight>> { it.value.relevance }.thenBy { it.key })
+    val sources = topics.mapIndexed { index, (id, _) ->
+        val orderedLanguages = if (index % 3 == 1 && languages.size == 2) languages.reversed() else languages
+        orderedLanguages.map { language ->
+            ManualInterests.importQueries(id, language).indices.map { variant ->
+                if (variant == 0) "import-topic:$language:$id" else "import-topic:$language:$variant:$id"
+            }
+        }
+    }
+    return (0..1).flatMap { variant ->
+        languages.indices.flatMap { language -> sources.mapNotNull { it[language].getOrNull(variant) } }
+    }
+}
+
+internal suspend fun discover(source: String): LabProvider.SearchResult = discover(source, null)
+
+internal suspend fun discover(source: String, cursor: Page?): LabProvider.SearchResult {
+    val job = currentCoroutineContext().job
+    val result = runInterruptible(Dispatchers.IO) {
+        LabProvider.runDiscovery(Callable {
+            when(source.substringBefore(':')) {
+                "manual" -> {
+                    val parts=source.split(':',limit=4)
+                    LabProvider.localizedSearch(parts[3],parts[1],cursor)
+                }
+                "channel" -> LabProvider.uploads(LabProvider.channel(source.substringAfter(':')),null)
+                "import-topic", "recent-topic" -> {
+                    val parts = source.split(':')
+                    val language = parts[1]
+                    val variant = if (parts.size == 4) parts[2].toInt() else 0
+                    val query = ManualInterests.importQueries(parts.last(), language)[variant]
+                    LabProvider.localizedSearch(query, language,cursor)
+                }
+                "semantic" -> {
+                    val parts = source.split(':', limit = 3)
+                    LabProvider.localizedSearch(parts[2], parts[1],cursor)
+                }
+                "topic" -> {
+                    val query = source.substringAfter(':')
+                    val lang = query.substringBefore(':')
+                    if (query.contains(':') && lang in ContentLanguages.labels) LabProvider.localizedSearch(query.substringAfter(':'),lang,cursor)
+                    else LabProvider.search(query,cursor)
+                }
+                else -> {
+                    val query = source.substringAfter(':')
+                    val language = query.substringBefore(':')
+                    if(query.contains(':') && language in ContentLanguages.labels) LabProvider.localizedSearch(query.substringAfter(':'),language,cursor)
+                    else {
+                        val locale = java.util.Locale.getDefault().language
+                        val starter = ContentLanguages.starterQueries[locale]?.firstOrNull()
+                        if (starter != null) LabProvider.localizedSearch(starter, locale,cursor)
+                        else LabProvider.search("popular videos",cursor)
+                    }
+                }
+            }
+        }) { !job.isActive }
+    }
+    return result.value() ?: throw ProviderFailure(result.error() ?: "EMPTY")
+}
+private fun recRequestKey(source: String) = if (source.startsWith("semantic:")) semanticCacheKey(source) else source
+private fun LibraryDb.currentSemanticSources(p: LearningPolicy, now: Long): List<String> {
+    val x = exclusions()
+    return rec06Replay(p, now, x.filter { it.first == "channel" }.map { it.second }.toSet(),
+        x.filter { it.first == "video" }.map { it.second }.toSet()).queries()
+}
+internal data class RefreshOutcome(val requests: Int, val failures: Int)
+internal fun LibraryDb.refreshBlockedMessage(): String =
+    "Доступные источники уже проверены или временно недоступны. Можно попробовать обновить снова немного позже."
+internal suspend fun refreshRecommendations(library: Library, manual: Boolean, now: () -> Long = System::currentTimeMillis,
+    fetch: (suspend (String) -> LabProvider.SearchResult)? = null,
+    importRevision: Long? = null,
+    fetchPage: suspend (String, Page?) -> LabProvider.SearchResult = ::discover): RefreshOutcome = library.recommendationRefresh.withLock {
+    if (importRevision != null && library.completedImportRefresh == importRevision)
+        return@withLock RefreshOutcome(0, 0)
+
+    // Reserve one of the existing three operations for the persistent subscription queue.
+    val subscriptionOutcome = if (importRevision == null)
+        discoverSubscriptionsLocked(library, manual, 1, now, fetch = { id -> fetch?.invoke("channel:" + id) ?: fetchPage("channel:" + id, null) })
+    else RefreshOutcome(0, 0) // Preserve the independent import pipeline's initial topic-discovery budget.
+    val (plannedPolicy, plan, revisionAtPlan) = library.read {
+        val p = policy()
+        if (importRevision != null && p.takeoutRevision != importRevision) return@read Triple(p, emptyList<String>(), library.revision.value)
+        val states = requestStates()
+        val time = now()
+        fun due(sources: List<String>) = sources.filter { states[recRequestKey(it)]?.due(time, manual) != false }
+            .sortedBy { states[recRequestKey(it)]?.attempt ?: Long.MIN_VALUE }
+        val data = learned(time, p.personal, p.takeoutRevision, recentTopicPolicy = p.takeIf { it.learning })
+        val strict = p.personal && ManualInterests.exclusiveTopic(p.manualTopics) != null
+        val useEngine2 = p.engine2Active()
+        val explicit = due(ManualInterests.sources(p, onlyStrict = strict).filter { source ->
+            !useEngine2 || p.manualTopics.any { it.id == ManualInterests.sourceTopic(source) && (!it.custom || strict) }
+        })
+        val imported = due(importedSources(data.imported.withoutManualOverrides(p.manualTopics), p))
+        val distinctTopics = imported.distinctBy { it.substringAfterLast(':') }
+        val blocked = rows("SELECT id FROM rec_exclusions WHERE kind='channel'") { it.getString(0) }.toSet()
+        val ordinary = due(sources(if (useEngine2) data.copy(localTerms = emptyList(), localChannels = emptyList()) else data, p).filterNot {
+            it.startsWith("channel:") && (it.substringAfter(':') in blocked || subscribed(it.substringAfter(':')))
+        })
+        val semantic = if (useEngine2) due(currentSemanticSources(p, time)) else emptyList()
+        val weighted = if (p.personal && !strict && importRevision == null) {
+            val dismissed = rows("SELECT id FROM rec_exclusions WHERE kind='video'") { it.getString(0) }.toSet()
+            val weights = effectiveDiscoveryWeights(data, p, time, blocked, dismissed)
+            val configured = p.manualTopics.map { it.id }.toSet()
+            val importedIds = data.imported.withoutManualOverrides(p.manualTopics).eligibleTopics(p)
+            // Only curated public search phrases for newly emerging known topics.
+            val languages = p.languages.ifEmpty { listOf("ru", "en") }.take(2)
+            val recentSources = (weights.keys - configured - importedIds).flatMap { id ->
+                languages.flatMap { lang -> ManualInterests.importQueries(id, lang).indices.map { variant ->
+                    "recent-topic:$lang:$variant:$id"
+                } }
+            }
+            // Count unseen distinct candidates per topic rather than associations.
+            // A watched or excluded video, or the same video in several queries,
+            // must not make a depleted topic look sufficiently stocked.
+            val inventory = rows("""SELECT c.source,c.video_id,v.channel_id FROM rec_cache c
+                JOIN videos v ON v.id=c.video_id
+                WHERE c.fetched>=? AND NOT EXISTS (SELECT 1 FROM history h WHERE h.video_id=c.video_id)""",
+                (time - REC_CATALOG_TTL_DAYS * DAY_MS).toString()) {
+                Triple(it.getString(0), it.getString(1), it.getString(2))
+            }.mapNotNull { (source, id, channel) ->
+                val topic = AdaptiveDiscovery.topic(source)
+                if (topic == null || id in dismissed || channel in blocked ||
+                    (useEngine2 && blocked.isNotEmpty() && channel.isNullOrBlank())) null else topic to id
+            }.groupBy({ it.first }, { it.second }).mapValues { it.value.toSet().size }
+            AdaptiveDiscovery.order(due(explicit + imported + recentSources), weights,
+                states.mapValues { it.value.attempt }, inventory, time)
+        } else emptyList()
+        val plan = when {
+            strict -> explicit
+            useEngine2 && importRevision == null -> {
+                val topics = weighted.distinctBy(AdaptiveDiscovery::topic)
+                topics.take(1) + semantic.take(1) + topics.drop(1).take(1) + ordinary.take(1) +
+                    topics.drop(2) + semantic.drop(1) + weighted + ordinary.drop(1)
+            }
+            importRevision == null && weighted.isNotEmpty() -> {
+                val topics = weighted.distinctBy(AdaptiveDiscovery::topic)
+                topics.take(2) + ordinary.take(1) + topics.drop(2) + weighted + ordinary.drop(1)
+            }
+            distinctTopics.isEmpty() -> explicit.take(2) + ordinary.take(1) + explicit.drop(2) + ordinary.drop(1)
+            importRevision != null -> distinctTopics + ordinary.take(1) + imported + ordinary.drop(1)
+            else -> explicit.take(2) + distinctTopics.take(2) + ordinary.take(1) +
+                distinctTopics.drop(2) + explicit.drop(2) + imported + ordinary.drop(1)
+        }
+        Triple(p, plan.distinct().take(REFRESH_BUDGET - subscriptionOutcome.requests), library.revision.value)
+    }
+    library.discoveryCursors.setScope(plannedPolicy)
+    val epoch = plannedPolicy.epoch
+    var plannedRevision = revisionAtPlan
+    var requests=subscriptionOutcome.requests
+    var failures=subscriptionOutcome.failures
+    for(source in plan) {
+        currentCoroutineContext().ensureActive()
+        val attempt=now()
+        val key = recRequestKey(source)
+        if (!library.read {
+            val current = policy()
+            current.languages == plannedPolicy.languages && current.manualTopics == plannedPolicy.manualTopics &&
+                current.takeoutRevision == plannedPolicy.takeoutRevision &&
+                recommendationScopeCurrent(plannedPolicy,current,plannedRevision,library.revision.value) &&
+                (!plannedPolicy.engine2Active() || !source.startsWith("semantic:") ||
+                    source in currentSemanticSources(current, attempt)) &&
+                claim(key,epoch,manual,attempt)
+        }) continue
+        requests++
+        val cursor = if (fetch == null && !source.startsWith("channel:")) library.discoveryCursors.cursor(source, attempt) else null
+        val page = try { fetch?.invoke(source) ?: fetchPage(source, cursor) } catch(cancel: CancellationException) { throw cancel }
+            catch(_: Exception) { null }
+        currentCoroutineContext().ensureActive()
+        val topic = source.takeIf { it.startsWith("import-topic:") || it.startsWith("recent-topic:") }?.substringAfterLast(':')
+        val hits = page?.hits().orEmpty().filter { hit ->
+            topic == null || topic in ManualInterests.importTopicStrengths(hit.item())
+        }
+        // A clean exhausted continuation is not a network failure. Preserve earlier pages.
+        val failed = page == null || page.errors() > 0 ||
+            (hits.isEmpty() && cursor == null && page.next() == null)
+        if (failed) failures++
+        library.change {
+            val current = policy()
+            if (current.epoch != epoch || current.languages != plannedPolicy.languages ||
+                current.manualTopics != plannedPolicy.manualTopics || current.takeoutRevision != plannedPolicy.takeoutRevision ||
+                requestStates()[key]?.attempt != attempt) return@change
+            if (!recommendationScopeCurrent(plannedPolicy,current,plannedRevision,library.revision.value) ||
+                (plannedPolicy.engine2Active() && source.startsWith("semantic:") &&
+                    source !in currentSemanticSources(current, now()))) return@change
+            val time = now()
+            if (hits.isNotEmpty()) {
+                val canReplace = !failed || rows("SELECT 1 FROM rec_cache WHERE source=? LIMIT 1", key) { true }.isEmpty()
+                if (canReplace) writeCache(key, hits, time, append = fetch == null && !source.startsWith("channel:"))
+            }
+            if (failed) {
+                execute("UPDATE rec_requests SET failures=min(failures+1,5) WHERE source=?",key)
+                // Retry once with the same cursor; a repeatedly rejected cursor
+                // must not pin a source to an unusable continuation indefinitely.
+                if (cursor != null && (requestStates()[key]?.failures ?: 0) >= 2)
+                    library.discoveryCursors.discard(source)
+            } else {
+                execute("UPDATE rec_requests SET failures=0,success=? WHERE source=?",time,key)
+                if (fetch == null && !source.startsWith("channel:"))
+                    library.discoveryCursors.accept(source, cursor, page?.next(), time)
+            }
+            // This successful owner mutation increments the revision once; external changes invalidate the plan.
+            plannedRevision = library.revision.value + 1
+        }
+    }
+    if (importRevision != null && requests > 0 && library.read { policy() } == plannedPolicy) {
+        library.completedImportRefresh = importRevision
+    }
+    RefreshOutcome(requests, failures)
+}
+

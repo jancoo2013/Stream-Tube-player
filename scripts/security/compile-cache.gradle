@@ -1,0 +1,8 @@
+// Cache compilation only. Run the tests, lint and packaging tasks on each fresh runner.
+gradle.beforeProject { project ->
+    project.tasks.configureEach { task ->
+        task.outputs.doNotCacheIf("Public CI caches compilation only") {
+            !(task.name ==~ /compile.*(?:Kotlin|JavaWithJavac)/)
+        }
+    }
+}

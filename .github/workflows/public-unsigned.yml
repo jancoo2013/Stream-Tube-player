@@ -1,0 +1,346 @@
+name: Stream Tube unsigned verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload_unsigned:
+        description: Make the verified unsigned APK and its evidence available as a public Actions artifact
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stream-tube-unsigned-default
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and verify unsigned release
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'jancoo2013/Stream-Tube-player' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/main' &&
+      github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout exact dispatched commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+
+      - name: Verify source and workflow match
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+
+      - name: Check tracked files for credentials
+        run: python3 scripts/security/scan-secrets.py
+
+      - name: Test release policy
+        run: python3 scripts/security/test-release.py
+
+      - name: Cross-check critical dependency pins
+        run: python3 scripts/security/review-gradle-checksums.py
+
+      - name: Select JDK 17
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "$JAVA_HOME_17_X64/bin/java"
+          echo "GRADLE_USER_HOME=$RUNNER_TEMP/stream-tube-gradle" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+
+      - name: Cache checksum-verified Gradle downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/stream-tube-gradle/caches/modules-2/files-2.1
+          key: gradle-downloads-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('android/gradle/verification-metadata.xml', 'scripts/security/newpipe-verification-metadata.xml', 'android/**/*.gradle.kts', 'android/gradle/libs.versions.toml', 'scripts/bootstrap-gradle.sh', 'scripts/security/newpipe-local-publication.gradle', '.github/workflows/public-unsigned.yml') }}
+
+      - name: Cache Gradle compilation outputs for this source commit
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/stream-tube-gradle/caches/build-cache-1
+          key: gradle-compile-v1-ubuntu24-${{ runner.arch }}-jdk17-${{ github.sha }}
+
+      - name: Install Android SDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          cmdline-tools-version: "12266719"
+          packages: "platform-tools platforms;android-36 build-tools;35.0.0 ndk;28.2.13676358"
+          log-accepted-android-sdk-licenses: false
+
+      - name: Verify library migrations
+        run: python3 scripts/test-library-schema.py
+
+      - name: Evaluate local recommendations against synthetic baselines
+        run: bash scripts/evaluate-recommendations.sh
+
+      - name: Build pinned NewPipeExtractor from source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "$JAVA_HOME_21_X64/bin/java"
+          git clone --depth 1 --branch v0.27.1 https://github.com/TeamNewPipe/NewPipeExtractor.git "$RUNNER_TEMP/newpipe-source"
+          cd "$RUNNER_TEMP/newpipe-source"
+          test "$(git rev-parse HEAD)" = 6ce85c1af05bbb854bae73f8936fd9f75bb8f9e1
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          # Keep the extractor source archive pristine, including its upstream wrapper.
+          archive="$RUNNER_TEMP/gradle-9.9.2-bin.zip"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' \
+            https://services.gradle.org/distributions/gradle-9.9.2-bin.zip -o "$archive"
+          echo "971fcd7150ca4ba04852c0b2ca0d2d0ab9468e14b03473eab19528809914c76b  $archive" | sha256sum -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP"
+          verification="$GITHUB_WORKSPACE/scripts/security/newpipe-verification-metadata.xml"
+          test -s "$verification"
+          cp "$verification" gradle/verification-metadata.xml
+          "$RUNNER_TEMP/gradle-9.9.2/bin/gradle" --dependency-verification strict --no-daemon \
+            -I "$GITHUB_WORKSPACE/scripts/security/newpipe-local-publication.gradle" :extractor:publishReleasePublicationToLocalRepository
+          repo="$PWD/extractor/build/maven"
+          test -s "$repo/net/newpipe/extractor/v0.27.1/extractor-v0.27.1.jar"
+          echo "EXTRACTOR_REPO=$repo" >> "$GITHUB_ENV"
+          cmp LICENSE "$GITHUB_WORKSPACE/android/extractor-lab/src/main/assets/licenses/NewPipeExtractor-GPL-3.0.txt"
+
+      - name: Build and test Rust bridge on host JVM
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version
+          rustup target add aarch64-linux-android
+          cargo test --locked --manifest-path rust/core/Cargo.toml
+          cd rust/android-bridge
+          test -f Cargo.lock
+          cargo fetch --locked
+          cargo test --locked
+          cargo build --locked --release
+          classes="$(mktemp -d)"
+          javac -encoding UTF-8 -d "$classes" \
+            ../../android/app/src/main/java/com/jancoo2013/videoplayer/NativeCore.java \
+            tests/NativeCoreHostTest.java
+          java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp "$classes" com.jancoo2013.videoplayer.NativeCoreHostTest
+          java -Djava.library.path="$(mktemp -d)" -cp "$classes" com.jancoo2013.videoplayer.NativeCoreHostTest missing
+
+      - name: Cross-compile native Android library
+        shell: bash
+        run: bash scripts/build-android-native.sh
+
+      - name: Generate and verify synthetic split-stream fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+          bash scripts/build-stream-lab-fixtures.sh
+
+      - name: Bootstrap and verify Gradle wrapper
+        shell: bash
+        run: bash scripts/bootstrap-gradle.sh
+
+      - name: Stage checksum-pinned Robolectric dependency from Central mirrors
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/qa-robolectric-maven"
+          coordinate="org/robolectric/nativeruntime-dist-compat/1.0.18"
+          mkdir -p "$root/$coordinate"
+          for ext in pom jar; do
+            file="nativeruntime-dist-compat-1.0.18.$ext"
+            case "$ext" in
+              pom) digest="fca7dfc0e6a41dde9a3e835218c98628c0a8d4909679eda790ac684354fdfd70" ;;
+              jar) digest="a6c34d92c990754e5aee076032a36f8e38fcacb5eb878ebe0a324509f3864eef" ;;
+            esac
+            dest="$root/$coordinate/$file"
+            downloaded=false
+            for mirror in \
+              https://maven-central.storage-download.googleapis.com/maven2 \
+              https://repo1.maven.org/maven2 \
+              https://repo.maven.apache.org/maven2; do
+              rm -f "$dest.part"
+              if curl --fail --silent --show-error --location --proto '=https' \
+                   --proto-redir '=https' --connect-timeout 20 --max-time 300 \
+                   --retry 1 --retry-max-time 360 \
+                   "$mirror/$coordinate/$file" -o "$dest.part"; then
+                if ! printf '%s  %s\n' "$digest" "$dest.part" | sha256sum -c -; then
+                  echo "Checksum mismatch for $file; refusing unverified dependency"
+                  exit 1
+                fi
+                mv "$dest.part" "$dest"
+                downloaded=true
+                break
+              fi
+            done
+            test "$downloaded" = true
+          done
+          echo "QA_ROBOLECTRIC_REPO=$root" >> "$GITHUB_ENV"
+
+      - name: Test, lint and assemble unsigned release
+        working-directory: android
+        run: |
+          set -euo pipefail
+          test -s gradle/verification-metadata.xml
+          # Maven Central can temporarily rate-limit shared runner IPs.
+          # Retry only transient HTTP failures, never a failed test or verification.
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          for attempt in 1 2 3; do
+            echo "Gradle attempt $attempt/3"
+            if ./gradlew --no-daemon --build-cache -I ../scripts/security/compile-cache.gradle --dependency-verification strict -PextractorLabRepo="$EXTRACTOR_REPO" \
+                :app:testDebugUnitTest :app:testReleaseUnitTest :app:lintDebug :app:lintRelease :app:assembleRelease \
+                :extractor-lab:testDebugUnitTest :extractor-lab:lintDebug 2>&1 | tee "$log"; then
+              exit 0
+            else
+              status=$?
+            fi
+            if [ "$attempt" -eq 3 ] || \
+               grep -Eqi 'Dependency verification failed|There were failing tests|Compilation error|Lint found.*errors' "$log" || \
+               ! grep -Eq 'Could not (GET|HEAD).*Received status code (429|502|503|504)([^0-9]|$)' "$log"; then
+              exit "$status"
+            fi
+            delay=$((attempt * 60))
+            echo "Transient dependency server error; retrying in ${delay}s"
+            sleep "$delay"
+          done
+          exit 1
+
+      - name: Verify REC-07C tests ran in both variants
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          classes = [('Rec07CandidatePaginationTest',5),('AdaptiveDiscoveryTest',4),
+                     ('AdaptiveDiscoveryIntegrationTest',3),('Rec07DiscoveryComparisonTest',1),('CurrentEngineDefaultTest',3),('VideoThumbnailFallbackTest',6),('HomeRefreshTest',5),('TakeoutSubscriptionImportRegressionTest',6),('TakeoutSubscriptionsTest',4)]
+          for variant in ('testDebugUnitTest','testReleaseUnitTest'):
+              for cls, count in classes:
+                  path = Path('android/app/build/test-results', variant,
+                              'TEST-com.jancoo2013.extractorlab.' + cls + '.xml')
+                  suite = ET.parse(path).getroot()
+                  assert int(suite.get('tests',0)) == count, (variant, cls, suite.attrib)
+                  assert all(int(suite.get(key,0)) == 0 for key in ('failures','errors','skipped')), (variant, cls, suite.attrib)
+                  print(variant, cls, count, 'passed')
+          PY
+
+      - name: Check release manifest and collect resolved dependencies
+        working-directory: android
+        run: |
+          python3 ../scripts/security/check-manifest.py release
+          ./gradlew --offline --no-daemon --dependency-verification strict -PextractorLabRepo="$EXTRACTOR_REPO" \
+            -PsecurityVariant=release -I ../scripts/security/runtime-inventory.gradle :app:securityRuntimeInventory
+
+      - name: Verify release inspection tools
+        run: bash scripts/security/release-tools.sh
+
+      - name: Verify unsigned release and generate provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          directory="$RUNNER_TEMP/unsigned-release"
+          sdk="$(cat "$RUNNER_TEMP/release-sdk-path")"
+          mkdir "$directory"
+          apk="$directory/StreamTube-unsigned.apk"
+          "$sdk/zipalign" -f -P 16 4 android/app/build/outputs/apk/release/app-release-unsigned.apk "$apk"
+          unzip -p "$apk" assets/licenses/stream-tube-MIT.txt | cmp - third_party/stream-tube/LICENSE
+          unzip -p "$apk" assets/licenses/NewPipeExtractor-GPL-3.0.txt | cmp - "$RUNNER_TEMP/newpipe-source/LICENSE"
+          for name in video.mp4 audio.m4a; do
+            unzip -p "$apk" "assets/stream-lab/$name" | cmp - "android/app/build/generated/streamLabAssets/stream-lab/$name"
+          done
+          native="$(mktemp -d)"
+          unzip -q "$apk" 'lib/*/*.so' -d "$native"
+          readelf="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          while IFS= read -r -d '' so; do
+            "$readelf" -lW "$so" | python3 -c 'import sys; rows=[l.split() for l in sys.stdin if l.strip().startswith("LOAD ")]; assert rows and all(int(r[-1],16)>=16384 for r in rows), rows'
+          done < <(find "$native/lib" -type f -name '*.so' -print0)
+          git archive --format=zip --output="$directory/Stream-Tube-player-source.zip" "$GITHUB_SHA"
+          git -C "$RUNNER_TEMP/newpipe-source" archive --format=zip --output="$directory/NewPipeExtractor-v0.27.1-source.zip" HEAD
+          (cd android && zip -q -r "$directory/Gradle-wrapper.zip" gradlew gradlew.bat gradle/wrapper)
+          cp rust/android-bridge/Cargo.lock "$directory/Cargo.lock"
+          {
+            printf 'Stream Tube MIT notice\n\n'
+            cat third_party/stream-tube/LICENSE
+            printf '\n\nNewPipe Extractor GPL-3.0-or-later\n\n'
+            cat "$RUNNER_TEMP/newpipe-source/LICENSE"
+            printf '\nThird-party component inventory and source archives are attached.\n'
+          } > "$directory/LICENSES.txt"
+          version="$("$sdk/aapt" dump badging "$apk" | sed -n "s/^package:.* versionName='\([^']*\)'.*/\1/p")"
+          test -n "$version"
+          python3 scripts/security/dependencies.py android/app/build/security-runtime.json "$directory/StreamTube.cdx.json" \
+            --variant release --version "$version" --scan
+          python3 scripts/security/release.py make-build --sdk "$sdk" --directory "$directory"
+          python3 scripts/security/release.py check-build --sdk "$sdk" --directory "$directory"
+          cat "$directory/build-provenance.json"
+
+      - name: Verify consecutive releases with disposable keys
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$(cat "$RUNNER_TEMP/release-sdk-path")"
+          (cd android && ./gradlew --no-daemon --dependency-verification strict -PextractorLabRepo="$EXTRACTOR_REPO" :app:assembleDebug)
+          config=android/app/build.gradle.kts
+          cp "$config" "$RUNNER_TEMP/app-build.gradle.kts"
+          trap 'cp "$RUNNER_TEMP/app-build.gradle.kts" "$config"' EXIT
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          path = Path('android/app/build.gradle.kts')
+          text, count = re.subn(r'(?m)^(\s*versionCode = )(\d+)$', lambda m: m[1] + str(int(m[2]) + 1), path.read_text())
+          assert count == 1
+          path.write_text(text)
+          PY
+          (cd android && ./gradlew --no-daemon --dependency-verification strict -PextractorLabRepo="$EXTRACTOR_REPO" :app:assembleRelease)
+          "$sdk/zipalign" -f -P 16 4 android/app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/next.apk"
+          bash scripts/security/run-signing-tests.sh "$sdk" "$RUNNER_TEMP/unsigned-release/StreamTube-unsigned.apk" \
+            "$RUNNER_TEMP/next.apk" android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Report Android unit tests
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          for module, task in (('app', 'testDebugUnitTest'), ('app', 'testReleaseUnitTest'), ('extractor-lab', 'testDebugUnitTest')):
+              tests = Path('android', module, 'build/test-results', task).glob('TEST-*.xml')
+              suites = [ET.parse(report).getroot() for report in tests]
+              assert suites, (module, task)
+              counts = {key: sum(int(s.get(key, 0)) for s in suites) for key in ('tests', 'failures', 'errors', 'skipped')}
+              assert counts['tests'] > 0 and not (counts['errors'] or counts['failures']), counts
+              print(module, task, counts)
+          PY
+
+      - name: Report lint diagnostics
+        if: always()
+        run: |
+          for report in $(find android -path '*/lint_intermediate_text_report/*' -name 'lint-results-*.txt'); do
+            echo "$report"
+            tail -n 3 "$report"
+          done
+
+      - name: Upload unsigned handoff after all verification
+        if: inputs.upload_unsigned
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/unsigned-release/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Record artifact identity
+        if: inputs.upload_unsigned
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+        run: |
+          printf 'Unsigned artifact ID: %s\nArchive SHA-256: %s\n' "$ARTIFACT_ID" "$ARTIFACT_DIGEST" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,36 @@
+# Android / Gradle generated files
+.gradle/
+**/.gradle/
+**/build/
+local.properties
+**/local.properties
+.idea/
+*.iml
+.kotlin/
+**/.cxx/
+**/.externalNativeBuild/
+# Rust build outputs (keep Cargo.lock tracked)
+**/target/
+# Device/build artifacts
+*.apk
+*.aab
+*.apks
+*.hprof
+*.log
+# Never commit signing material or personal configuration
+*.jks
+*.keystore
+keystore.properties
+**/keystore.properties
+.env
+.env.*
+!.env.example
+# OS
+.DS_Store
+Thumbs.db
+
+# Personal signing bundle must never be committed
+*.p12
+signing-bundle.json
+.videoplayer-signing/
+__pycache__/

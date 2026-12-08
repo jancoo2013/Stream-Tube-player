@@ -1,0 +1,26 @@
+// Invoked only by security verification. Record Gradle's selected variants, including BOM constraints.
+import groovy.json.JsonOutput
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
+
+gradle.projectsEvaluated {
+    def variant = gradle.rootProject.findProperty('securityVariant') ?: 'debug'
+    if (!(variant in ['debug', 'release'])) throw new GradleException("Unexpected security inventory variant")
+    def app = gradle.rootProject.project(':app')
+    app.tasks.register('securityRuntimeInventory') {
+        doLast {
+            def graph = app.configurations.getByName(variant + 'RuntimeClasspath').incoming.resolutionResult
+            def rows = [:]
+            graph.allComponents.each { c ->
+                def id = c.id
+                def key = id instanceof ModuleComponentIdentifier ? id.displayName : ':app'
+                rows[key] = c.dependencies.collect { dep ->
+                    if (!(dep instanceof ResolvedDependencyResult)) throw new GradleException("Incomplete dependency graph")
+                    dep.selected.id.displayName
+                }.unique().sort()
+            }
+            println('GRADLE_RUNTIME_GRAPH=' + JsonOutput.toJson(rows.sort()))
+            new File(app.buildDir, 'security-runtime.json').withWriter('UTF-8') { it << JsonOutput.toJson(rows.sort()) }
+        }
+    }
+}

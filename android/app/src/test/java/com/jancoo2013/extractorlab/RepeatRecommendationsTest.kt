@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package com.jancoo2013.extractorlab
+
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[34])
+class RepeatRecommendationsTest {
+    private val now = 300 * DAY_MS
+    private fun hit(n: Int): LabProvider.Hit {
+        val code = "${'a' + n / 26}${'a' + n % 26}"
+        return LabProvider.Hit(n.toString().padStart(11,'0'),
+            "Guide ${code}topic ${code}detail ${code}record", "Channel", null, 300, -1,
+            null, "UC" + "a".repeat(22), now)
+    }
+    private fun view(key: String, epoch: Long, visit: String = key) =
+        ViewingSummary(key,epoch,30_000,30_000,30_000,0,0,0,0,false,300_000,visit)
+
+    @Test fun distinctVisitsPersistAndHistoryDeletionCascades() {
+        val context = RuntimeEnvironment.getApplication()
+        val h = hit(1)
+        val name = "repeat-durable.db"
+        LibraryDb(context,name).use { db ->
+            val p = db.policy()
+            db.watched(h,now)
+            db.saveViewing(h,view("short",p.epoch).copy(active=1_000,media=1_000,covered=1_000),now)
+            assertTrue(db.confirmedWatchCounts().isEmpty())
+            db.saveViewing(h,view("first",p.epoch,"visit-a"),now)
+            db.saveViewing(h,view("first",p.epoch,"visit-a"),now+1)
+            db.saveViewing(h,view("new-meter",p.epoch,"visit-a"),now+2)
+            assertEquals(1,db.confirmedWatchCounts()[h.id()])
+            db.watched(h,now+3)
+            db.saveViewing(h,view("second",p.epoch,"visit-b"),now+3)
+            db.saveViewing(h,view("third",p.epoch,"visit-c"),now+4)
+            assertEquals(2,db.confirmedWatchCounts()[h.id()])
+            db.execute("DELETE FROM rec_evidence")
+        }
+        LibraryDb(context,name).use { db ->
+            assertEquals(2,db.confirmedWatchCounts()[h.id()])
+            db.clearHistory()
+            assertTrue(db.confirmedWatchCounts().isEmpty())
+            db.saveViewing(h,view("late",db.policy().epoch),now+5)
+            assertTrue(db.confirmedWatchCounts().isEmpty())
+        }
+    }
+
+    @Test fun mergedRefreshTiersKeepRepeatShareBoundedForEveryPrefix() {
+        val rows = (1..70).map { n ->
+            val h = hit(n)
+            val candidate = RecommendationModel.Candidate(
+                RecommendationModel.item(h.id(),h.channelId(),h.title(),null,null,300,now),
+                false,n<=8,false)
+            RecRow(h,"",RecommendationModel.Score(candidate,emptyMap(),0.0,""),repeatWatch=n<=8)
+        }
+        val merged = mergeRepeatLimitedRows(rows.take(40) + rows.drop(35))
+        assertEquals(60,merged.size)
+        assertEquals(60,merged.map { it.hit.id() }.distinct().size)
+        assertEquals(listOf(19,39,59),merged.mapIndexedNotNull { i,r -> i.takeIf { r.repeatWatch } })
+        for (n in 1..merged.size) assertTrue(merged.take(n).count { it.repeatWatch } * 20 <= n)
+        assertTrue(mergeRepeatLimitedRows(rows.take(8)).isEmpty())
+    }
+
+    @Test fun homeRepeatShareAndSingleExclusionInBothEngines() {
+        val context = RuntimeEnvironment.getApplication()
+        for (engine in listOf(false,true)) {
+            LibraryDb(context,"repeat-feed-$engine.db").use { db ->
+                db.recSetting("languages","en")
+                db.recSetting("engine2",engine.toString())
+                val epoch = db.policy().epoch
+                val fresh = (1..25).map(::hit)
+                val single = hit(26)
+                val repeats = (27..29).map(::hit)
+                val accidental = hit(30)
+                for (h in listOf(single,accidental) + repeats) db.watched(h,now)
+                db.saveViewing(single,view("single",epoch),now)
+                for (h in repeats) {
+                    db.saveViewing(h,view(h.id()+"a",epoch),now)
+                    db.saveViewing(h,view(h.id()+"b",epoch),now+1)
+                }
+                db.saveViewing(accidental,view("accidental",epoch).copy(active=1_000,media=1_000,covered=1_000),now)
+                db.writeCache("public:overview",fresh.take(15) + single + repeats,now)
+                db.writeCache("public:second",fresh.drop(15) + accidental,now)
+                // Fixtures must satisfy the real language gate in both engines.
+                for (h in fresh + single + repeats + accidental) {
+                    assertEquals("en", ContentLanguages.recommendationTitle(h.title()))
+                }
+                val feed = db.recommendations(now=now+2)
+                assertEquals(engine,feed.engine2Used)
+                val rows = feed.rows
+                assertEquals("engine=$engine, ids=${rows.map { it.hit.id() }}",27,rows.size)
+                assertFalse(rows.any { it.hit.id() == single.id() })
+                assertTrue(rows.any { it.hit.id() == accidental.id() })
+                assertEquals(listOf(19),rows.mapIndexedNotNull { i,r -> i.takeIf { r.repeatWatch } })
+                assertEquals(1,rows.count { it.hit.id() in repeats.map { h -> h.id() } })
+                val repeatId = rows[19].hit.id()
+                val excluded = db.recommendations(now=now+2,excludeIds=repeats.map { it.id() }.toSet())
+                assertFalse(excluded.rows.any { it.repeatWatch })
+                assertEquals(26,excluded.rows.size)
+                assertFalse(db.homeRefreshRecommendations(setOf(repeatId),setOf(repeatId),now+2).rows.any { it.hit.id()==repeatId })
+            }
+        }
+    }
+}

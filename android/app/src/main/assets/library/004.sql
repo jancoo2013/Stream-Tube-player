@@ -1,0 +1,13 @@
+ALTER TABLE videos ADD COLUMN rec_text TEXT;
+ALTER TABLE videos ADD COLUMN rec_language TEXT;
+CREATE TABLE rec_evidence (key TEXT PRIMARY KEY, kind TEXT NOT NULL, video_id TEXT REFERENCES videos(id), term TEXT, stamp INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 0, media INTEGER NOT NULL DEFAULT 0, covered INTEGER NOT NULL DEFAULT 0, background INTEGER NOT NULL DEFAULT 0, seeks INTEGER NOT NULL DEFAULT 0, skips INTEGER NOT NULL DEFAULT 0, pauses INTEGER NOT NULL DEFAULT 0, ended INTEGER NOT NULL DEFAULT 0, duration INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX rec_evidence_time ON rec_evidence(stamp DESC);
+CREATE INDEX rec_evidence_video ON rec_evidence(video_id);
+CREATE TABLE rec_cache (source TEXT NOT NULL, video_id TEXT NOT NULL REFERENCES videos(id), fetched INTEGER NOT NULL, PRIMARY KEY(source,video_id));
+CREATE INDEX rec_cache_video ON rec_cache(video_id);
+CREATE INDEX rec_cache_time ON rec_cache(fetched DESC);
+CREATE TABLE rec_requests (source TEXT PRIMARY KEY, attempt INTEGER NOT NULL, success INTEGER NOT NULL, failures INTEGER NOT NULL);
+CREATE TABLE rec_exclusions (kind TEXT NOT NULL, id TEXT NOT NULL, label TEXT NOT NULL, PRIMARY KEY(kind,id));
+INSERT INTO rec_evidence(key,kind,video_id,stamp) SELECT 'legacy:'||video_id,'legacy',video_id,watched_ms FROM history ORDER BY watched_ms DESC LIMIT 64;
+INSERT INTO rec_evidence(key,kind,video_id,stamp) SELECT kind||':'||video_id,kind,video_id,added_ms FROM collections ORDER BY added_ms DESC LIMIT 128;
+INSERT INTO rec_evidence(key,kind,term,stamp) SELECT 'sub:'||id,'sub',id,CAST(strftime('%s','now') AS INTEGER)*1000 FROM subscriptions ORDER BY id LIMIT 128;
