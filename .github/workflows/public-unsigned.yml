@@ -134,15 +134,25 @@ jobs:
         run: bash scripts/build-android-native.sh
 
       - name: Generate and verify synthetic split-stream fixtures
+        timeout-minutes: 3
         shell: bash
         run: |
           set -euo pipefail
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ffmpeg
+            echo "Installing FFmpeg from official Ubuntu archives (bounded network timeouts)"
+            sources="$RUNNER_TEMP/stream-tube-ffmpeg.list"
+            printf '%s\n' \
+              'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu/ noble main universe' \
+              'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu/ noble-updates main universe' \
+              'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://security.ubuntu.com/ubuntu/ noble-security main universe' > "$sources"
+            apt_options=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::Retries=0 -o Acquire::https::Timeout=15 -o Acquire::http::Timeout=15)
+            sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+            sudo apt-get "${apt_options[@]}" install -y --no-install-recommends ffmpeg
           fi
+          echo "FFmpeg and ffprobe ready"
           ffmpeg -version | head -n 1
           ffprobe -version | head -n 1
+          echo "Generating and verifying synthetic media fixtures"
           bash scripts/build-stream-lab-fixtures.sh
 
       - name: Bootstrap and verify Gradle wrapper
