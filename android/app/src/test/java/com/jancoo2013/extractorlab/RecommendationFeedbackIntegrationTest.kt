@@ -72,12 +72,19 @@ class RecommendationFeedbackIntegrationTest {
     }
 
     @Test fun feedbackReranksOnlyUnexposedTailAndKeepsPrefix() = runBlocking {
-        val library = Library(context, "feedback-tail.db")
+        // Exercise the shipping engine. The legacy comparator intentionally removes
+        // identical title-token sets even across channels, collapsing this fixture.
+        val library = Library(context, "feedback-tail.db", requireCurrentEngine = true)
         library.change {
-            writeCache("public:overview", (1..45).map { hit(it, "UC" + ('a' + it % 20).toString().repeat(22),
-                if (it % 2 == 0) "Quantum resonance interference experiments" else "Sourdough bread baking recipes") }, now)
+            writeCache("public:overview", (1..40).map { n ->
+                val channel = "UC" + n.toString().padStart(22, '0')
+                hit(n, channel, if (n % 2 == 0) "Quantum resonance interference experiments"
+                    else "Sourdough bread baking recipes")
+            }, now)
         }
         val first = readHomeCapture(library, 0, 0, emptySet(), emptySet())
+        assertTrue("Exercise the actual shipping engine", first.feed.engine2Used)
+        assertTrue("Fixture must have an exposed prefix and a substantial unexposed tail", first.feed.rows.size >= 20)
         val prefix = first.feed.rows.take(5)
         val rejected = first.feed.rows.drop(5).first { it.hit.title().contains("Quantum") }.hit
         library.change { excludeRecommendation(rejected, false) }

@@ -2,7 +2,7 @@ name: Stream Tube unsigned verification
 
 on:
   # Deliberately requested QA snapshots only; ordinary source pushes do not run CI.
-  # QA snapshot: f0564e3ab6e63d792de9a76e1da28c39c031e71a
+  # QA snapshot: 63cba8db03266ecb29b36fb2794b7f2d48d5595e
   push:
     branches:
       - qa/rec-09-ui04
