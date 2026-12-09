@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import sys
 import time
 import tomllib
@@ -24,9 +25,16 @@ def maven_ref(coordinate):
 def component(ref, name, version, **extra):
     return {"type": "library", "bom-ref": ref, "purl": ref, "name": name, "version": version, **extra}
 
-def inventory(gradle, variant="debug", version="0.12.2-dev"):
+def inventory(gradle, variant="debug", version=None):
     if ":app" not in gradle or not gradle[":app"]:
         raise ValueError("Missing application dependency graph")
+    if version is None:
+        config = (ROOT / "android/app/build.gradle.kts").read_text()
+        match = re.search(r'^\s*versionName\s*=\s*"([^"]+)"\s*$', config, re.MULTILINE)
+        if not match:
+            raise ValueError("Missing application version in Gradle configuration")
+        version = match.group(1)
+    app_version = version
     components = {}
     edges = {}
     queries = []
@@ -64,7 +72,7 @@ def inventory(gradle, variant="debug", version="0.12.2-dev"):
         raise ValueError("Unresolved SBOM reference")
     bom = {
         "bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
-        "metadata": {"component": {"type": "application", "bom-ref": APP, "name": "com.jancoo2013.videoplayer", "version": version},
+        "metadata": {"component": {"type": "application", "bom-ref": APP, "name": "com.jancoo2013.videoplayer", "version": app_version},
                      "properties": [{"name": "gradle.configuration", "value": f":app:{variant}RuntimeClasspath"},
                                     {"name": "cargo.scope", "value": "Complete bridge lockfile including host, build and target-conditional crates"},
                                     {"name": "newpipe.commit", "value": EXTRACTOR}]},
@@ -115,7 +123,7 @@ if __name__ == "__main__":
     ap.add_argument("output", type=Path)
     ap.add_argument("--scan", action="store_true")
     ap.add_argument("--variant", choices=("debug", "release"), default="debug")
-    ap.add_argument("--version", default="0.12.2-dev")
+    ap.add_argument("--version", help="Override the application version from Gradle")
     args = ap.parse_args()
     bom, queries = inventory(json.loads(args.graph.read_text()), args.variant, args.version)
     args.output.write_text(json.dumps(bom, indent=2, ensure_ascii=False) + "\n")

@@ -2,7 +2,7 @@ name: Stream Tube unsigned verification
 
 on:
   # Deliberately requested QA snapshots only; ordinary source pushes do not run CI.
-  # QA snapshot: 29a800f5a4a31cb6b317c25e73d4044749a125f4
+  # QA snapshot: 70d7eda618433e2aa4e6c19a32c51a66debbe008
   push:
     branches:
       - qa/rec-09-ui04
@@ -94,6 +94,9 @@ jobs:
 
       - name: Verify library migrations
         run: python3 scripts/test-library-schema.py
+
+      - name: Verify unified search wiring
+        run: python3 scripts/test-unified-search-wiring.py
 
       - name: Evaluate local recommendations against synthetic baselines
         run: bash scripts/evaluate-recommendations.sh

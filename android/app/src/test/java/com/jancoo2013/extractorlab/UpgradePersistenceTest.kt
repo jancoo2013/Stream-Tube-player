@@ -12,7 +12,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class UpgradePersistenceTest {
-    @Test fun upgradeFromSchemasSixThroughNinePreservesSavedPreferencesAndLibrary() {
+    @Test fun openingSchemasSixThroughElevenPreservesSavedPreferencesAndLibrary() {
         val context = RuntimeEnvironment.getApplication()
         val settings = mapOf(
             "quality" to "480", "speed" to "1.5", "background" to "false",
@@ -29,7 +29,7 @@ class UpgradePersistenceTest {
         val envelope = ByteArray(60) { it.toByte() }
         val appearance = AppearanceConfig(false,0x123456)
         AppearanceStore(context).save(appearance)
-        for (oldVersion in listOf(6,7,8,9,10)) {
+        for (oldVersion in 6..11) {
             val name = "upgrade-persistence-$oldVersion.db"
             context.deleteDatabase(name)
             val file = context.getDatabasePath(name)
@@ -49,8 +49,11 @@ class UpgradePersistenceTest {
                 db.execSQL("INSERT INTO history VALUES(?,?)",arrayOf<Any>(video,100L))
                 db.execSQL("INSERT INTO positions VALUES(?,?)",arrayOf<Any>(video,1200L))
                 db.execSQL("INSERT INTO collections VALUES(?,?,?)",arrayOf<Any>("favorite",video,100L))
+                db.execSQL("INSERT INTO collections VALUES(?,?,?)",arrayOf<Any>("later",video,110L))
                 db.execSQL("INSERT INTO subscriptions(id,name) VALUES(?,?)",arrayOf<Any>(channel,"Channel"))
                 db.execSQL("INSERT INTO rec_import_topics VALUES(?,?,?)",arrayOf<Any>("science",1.0,2.0))
+                db.execSQL("INSERT INTO rec_evidence(key,kind,video_id,stamp) VALUES(?,?,?,?)",
+                    arrayOf<Any>("learned-favorite", "favorite", video, 100L))
                 if (oldVersion >= 8) {
                     db.execSQL("INSERT INTO rec_watch_sessions(video_id,visit_key) VALUES(?,?)",
                         arrayOf<Any>(video,"synthetic-visit"))
@@ -61,12 +64,17 @@ class UpgradePersistenceTest {
                 }
                 db.execSQL("INSERT INTO rec_exclusions VALUES('video',?,?)",
                     arrayOf<Any>(video,"Existing exclusion"))
+                db.execSQL("INSERT INTO rec_exclusions VALUES('channel',?,?)",
+                    arrayOf<Any>(channel,"Excluded channel"))
                 db.version = oldVersion
             }
             repeat(2) {
                 LibraryDb(context,name,requireCurrentEngine = true).use { db ->
                     assertEquals(11,db.readableDatabase.version)
-                    assertEquals(listOf(Triple("video", video, "Existing exclusion")), db.exclusions())
+                    assertEquals(setOf(
+                        Triple("video", video, "Existing exclusion"),
+                        Triple("channel", channel, "Excluded channel")
+                    ), db.exclusions().toSet())
                     assertNull(db.negativeFeedback(db.policy().copy(learning = true), System.currentTimeMillis()))
                     assertEquals(if (oldVersion >= 9) listOf(fingerprint) else emptyList<String>(),
                         db.rows("SELECT fingerprint FROM rec_import_watch") { it.getString(0) })
@@ -88,7 +96,9 @@ class UpgradePersistenceTest {
                     assertEquals(listOf(video),db.shelf(Shelf.HISTORY).map { it.id() })
                     assertEquals(1200L,db.position(video))
                     assertEquals(listOf(video),db.shelf(Shelf.FAVORITES).map { it.id() })
+                    assertEquals(listOf(video),db.shelf(Shelf.LATER).map { it.id() })
                     assertEquals(listOf(channel),db.subscriptions().map { it.id })
+                    assertEquals(listOf(video),db.learned(now = 110L, enabled = true).seeds)
                     assertEquals(listOf("science"),db.rows("SELECT topic FROM rec_import_topics") { it.getString(0) })
                 }
             }
