@@ -3,7 +3,9 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from pathlib import Path
 import re
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
+from time import sleep
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -50,11 +52,31 @@ def read_pins(path):
 
 def corroborate(item):
     (group, name, version, filename), (repo, expected) = item
-    url = f"{repo}/{group.replace('.', '/')}/{name}/{version}/{filename}"
-    with urlopen(url, timeout=60) as artifact:
-        actual = hashlib.file_digest(artifact, "sha256").hexdigest()
-    if actual != expected:
-        raise ValueError(f"Source repository checksum mismatch for {group}:{name}:{version}/{filename}")
+    suffix = f"{group.replace('.', '/')}/{name}/{version}/{filename}"
+    mirrors = (repo, "https://maven-central.storage-download.googleapis.com/maven2",
+               "https://repo1.maven.org/maven2") if repo == CENTRAL else (repo,)
+    for attempt in range(3):
+        for mirror in mirrors:
+            url = f"{mirror}/{suffix}"
+            try:
+                with urlopen(url, timeout=60) as artifact:
+                    actual = hashlib.file_digest(artifact, "sha256").hexdigest()
+            except HTTPError as exc:
+                if exc.code not in (429, 500, 502, 503, 504):
+                    raise
+                last_error = exc
+                print(f"Transient HTTP {exc.code}: {url}", flush=True)
+                continue
+            except (URLError, TimeoutError) as exc:
+                last_error = exc
+                print(f"Transient connection failure: {url}: {exc}", flush=True)
+                continue
+            if actual != expected:
+                raise ValueError(f"Source repository checksum mismatch for {group}:{name}:{version}/{filename}")
+            return
+        if attempt < 2:
+            sleep(30 * (attempt + 1))
+    raise RuntimeError(f"Unable to corroborate pinned artifact {suffix}") from last_error
 
 
 if __name__ == "__main__":
@@ -70,7 +92,7 @@ if __name__ == "__main__":
             repo = CENTRAL
         if repo and filename.endswith((".jar", ".aar")):
             reviewed[key] = (repo, digest)
-    with ThreadPoolExecutor(max_workers=6) as fetches:
+    with ThreadPoolExecutor(max_workers=3) as fetches:
         list(fetches.map(corroborate, reviewed.items()))
     print(f"Gradle pin review: {len(app)} app, {len(upstream)} extractor, {len(common)} matching in both; "
           f"{len(reviewed)} critical binaries corroborated at source repositories.")

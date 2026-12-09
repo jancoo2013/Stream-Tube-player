@@ -212,6 +212,10 @@ jobs:
 
       - name: Test, lint and assemble unsigned release
         working-directory: android
+        env:
+          # Robolectric resolves Android SDK jars outside Gradle's dependency resolver.
+          # Use the Central mirror while preserving Robolectric's checksum validation.
+          JAVA_TOOL_OPTIONS: "-Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2"
         run: |
           set -euo pipefail
           test -s gradle/verification-metadata.xml
