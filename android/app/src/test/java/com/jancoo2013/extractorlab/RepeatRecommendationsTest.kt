@@ -65,6 +65,34 @@ class RepeatRecommendationsTest {
         assertTrue(mergeRepeatLimitedRows(rows.take(8)).isEmpty())
     }
 
+    @Test fun pageExtensionRetainsOrderAndRevalidatesExcludedIds() {
+        val context = RuntimeEnvironment.getApplication()
+        for (engine in listOf(false, true)) {
+            val name = "rec09-prefix-$engine.db"
+            context.deleteDatabase(name)
+            LibraryDb(context, name).use { db ->
+                db.recSetting("languages", "en")
+                db.recSetting("engine2", engine.toString())
+                (1..90).map(::hit).chunked(30).forEachIndexed { i, batch ->
+                    db.writeCache("public:page$i", batch, now)
+                }
+                val first = db.recommendations(now = now + 1)
+                assertEquals(60, first.rows.size)
+                val ids = first.rows.map { it.hit.id() }
+                val next = db.recommendations(now = now + 2, retainedHomeRows = first.rows,
+                    homeSeenIds = ids.toSet(), homeAppendLimit = 10)
+                assertEquals(ids, next.rows.take(60).map { it.hit.id() })
+                assertEquals(70, next.rows.size)
+                assertEquals(70, next.rows.map { it.hit.id() }.toSet().size)
+                db.exclude("video", ids[5], "Hidden")
+                val checked = db.recommendations(now = now + 3, retainedHomeRows = next.rows,
+                    homeSeenIds = next.rows.map { it.hit.id() }.toSet(), homeAppendLimit = 0)
+                assertEquals(next.rows.map { it.hit.id() }.filterNot { it == ids[5] },
+                    checked.rows.map { it.hit.id() })
+            }
+        }
+    }
+
     @Test fun homeRepeatShareAndSingleExclusionInBothEngines() {
         val context = RuntimeEnvironment.getApplication()
         for (engine in listOf(false,true)) {

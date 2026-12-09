@@ -88,13 +88,13 @@ internal suspend fun discoverSubscriptionsLocked(library: Library, manual: Boole
         currentCoroutineContext().ensureActive()
         val ok = page != null && page.errors() == 0
         if (!ok) failures++
-        library.change {
+        library.catalogChange {
             val sub = subscriptions().firstOrNull { it.id == state.id() }
             // Reject late results after unsubscribe/resubscribe or policy changes.
             val p = policy()
             if (sub == null || value(PREFIX + sub.id) != claimed.encode() || p != plannedPolicy ||
                 exclusions().any { it.first == "channel" && it.second == state.id() } ||
-                (personalOnly && !recommendationScopeCurrent(plannedPolicy,p,plannedRevision,library.revision.value))) return@change
+                (personalOnly && !recommendationScopeCurrent(plannedPolicy,p,plannedRevision,library.revision.value))) return@catalogChange
             val oldIds = rows("SELECT video_id FROM feed WHERE channel_id=?", sub.id) { it.getString(0) }.toSet()
             val hits = page?.hits().orEmpty().filter { NetworkPolicy.validId(it.id()) &&
                 (it.channelId() == null || it.channelId() == sub.id) }.distinctBy { it.id() }.take(SubscriptionSchedule.CACHE_PER_CHANNEL)

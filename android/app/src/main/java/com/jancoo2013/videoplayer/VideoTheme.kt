@@ -8,6 +8,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
@@ -27,37 +28,37 @@ import androidx.compose.ui.unit.dp
 internal const val DEFAULT_ACCENT_RGB = 0x46D9CF
 internal val BrandCoral = Color(0xFFFF806C)
 internal val BrandAmber = Color(0xFFFFBD76)
-private val ink = Color(0xFF101418)
-private val panel = Color(0xFF1C242B)
-private val text = Color(0xFFF1F4F5)
-private val turquoise = Color(0xFF46D9CF)
+private val ink = Color(0xFF111214)
+private val panel = Color(0xFF1E2023)
+private val text = Color(0xFFF2F3F4)
+private val defaultAccent = Color(0xFF000000.toInt() or DEFAULT_ACCENT_RGB)
 
 private val videoColors = darkColorScheme(
-    primary = turquoise, onPrimary = ink,
+    primary = defaultAccent, onPrimary = ink,
     primaryContainer = Color(0xFF184744), onPrimaryContainer = text,
-    secondary = turquoise, onSecondary = ink,
+    secondary = defaultAccent, onSecondary = ink,
     secondaryContainer = Color(0xFF233C40), onSecondaryContainer = text,
     tertiary = BrandAmber, onTertiary = ink,
     background = ink, onBackground = text, surface = panel, onSurface = text,
-    surfaceVariant = panel, onSurfaceVariant = Color(0xFFBAC6CC),
+    surfaceVariant = panel, onSurfaceVariant = Color(0xFFC0C3C8),
     surfaceContainerLowest = ink, surfaceContainerLow = panel, surfaceContainer = panel,
-    surfaceContainerHigh = Color(0xFF263139), surfaceContainerHighest = Color(0xFF303D45),
-    outline = Color(0xFF798990), outlineVariant = Color(0xFF405058)
+    surfaceContainerHigh = Color(0xFF27292D), surfaceContainerHighest = Color(0xFF303338),
+    outline = Color(0xFF81858C), outlineVariant = Color(0xFF4B5058)
 )
 
 private val lightVideoColors = lightColorScheme(
-    primary = turquoise, onPrimary = ink,
+    primary = defaultAccent, onPrimary = ink,
     primaryContainer = Color(0xFFD7F5F2), onPrimaryContainer = ink,
-    secondary = turquoise, onSecondary = ink,
+    secondary = defaultAccent, onSecondary = ink,
     secondaryContainer = Color(0xFFE0F3F1), onSecondaryContainer = ink,
     tertiary = Color(0xFF855400), onTertiary = Color.White,
-    background = Color(0xFFF8FAFB), onBackground = ink,
+    background = Color.White, onBackground = ink,
     surface = Color.White, onSurface = ink,
-    surfaceVariant = Color(0xFFEAF0F2), onSurfaceVariant = Color(0xFF405058),
-    surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF2F5F7),
-    surfaceContainer = Color(0xFFEDF2F4), surfaceContainerHigh = Color(0xFFE5EBEE),
-    surfaceContainerHighest = Color(0xFFDCE5E9),
-    outline = Color(0xFF6B7D85), outlineVariant = Color(0xFFC4D0D5)
+    surfaceVariant = Color(0xFFF1F2F4), onSurfaceVariant = Color(0xFF4B5058),
+    surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF7F8F9),
+    surfaceContainer = Color(0xFFF2F3F5), surfaceContainerHigh = Color(0xFFEDEEF0),
+    surfaceContainerHighest = Color(0xFFE6E8EB),
+    outline = Color(0xFF6B727B), outlineVariant = Color(0xFFD2D6DC)
 )
 
 @Composable
@@ -66,20 +67,17 @@ internal fun VideoTheme(
     accentRgb: Int = DEFAULT_ACCENT_RGB,
     content: @Composable () -> Unit
 ) {
-    val accent = Color(0xFF000000.toInt() or (accentRgb and 0xFFFFFF))
-    val onAccent = if (accent.luminance() > 0.179f) ink else Color.White
-    val scheme = if (darkTheme && accentRgb == DEFAULT_ACCENT_RGB) videoColors
-    else if (darkTheme) videoColors.copy(
-        primary = accent, onPrimary = onAccent,
-        secondary = accent, onSecondary = onAccent,
-        primaryContainer = lerp(accent, panel, .73f),
-        secondaryContainer = lerp(accent, panel, .82f)
-    ) else lightVideoColors.copy(
-        primary = accent, onPrimary = onAccent,
-        secondary = accent, onSecondary = onAccent,
-        primaryContainer = lerp(accent, Color.White, .80f),
-        secondaryContainer = lerp(accent, Color.White, .87f)
-    )
+    val scheme = remember(darkTheme, accentRgb) {
+        val accent = Color(0xFF000000.toInt() or (accentRgb and 0xFFFFFF))
+        val onAccent = if (accent.luminance() > 0.179f) Color.Black else Color.White
+        val base = if (darkTheme) videoColors else lightVideoColors
+        base.copy(
+            primary = accent, onPrimary = onAccent,
+            secondary = accent, onSecondary = onAccent,
+            primaryContainer = lerp(accent, base.surface, if (darkTheme) .73f else .80f),
+            secondaryContainer = lerp(accent, base.surface, if (darkTheme) .82f else .87f)
+        )
+    }
     MaterialTheme(
         colorScheme = scheme,
         shapes = Shapes(

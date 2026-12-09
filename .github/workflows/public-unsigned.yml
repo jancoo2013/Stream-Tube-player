@@ -22,7 +22,8 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.repository == 'jancoo2013/Stream-Tube-player' &&
       github.event.repository.private == false &&
-      github.ref == 'refs/heads/main' &&
+      github.ref == 'refs/heads/qa/rec-09-ui04' &&
+      inputs.upload_unsigned == false &&
       github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -225,13 +226,13 @@ jobs:
           done
           exit 1
 
-      - name: Verify REC-07C tests ran in both variants
+      - name: Verify REC-09 and regression tests ran in both variants
         shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import xml.etree.ElementTree as ET
-          classes = [('Rec07CandidatePaginationTest',5),('AdaptiveDiscoveryTest',4),
+          classes = [('Rec07CandidatePaginationTest',6),('HomeFeedPagingTest',4),('RepeatRecommendationsTest',4),('AdaptiveDiscoveryTest',4),
                      ('AdaptiveDiscoveryIntegrationTest',3),('Rec07DiscoveryComparisonTest',1),('CurrentEngineDefaultTest',3),('VideoThumbnailFallbackTest',6),('HomeRefreshTest',5),('TakeoutSubscriptionImportRegressionTest',6),('TakeoutSubscriptionsTest',4)]
           for variant in ('testDebugUnitTest','testReleaseUnitTest'):
               for cls, count in classes:

@@ -12,14 +12,29 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun LanguagePreferencesButton(library: Library, policy: LearningPolicy?, modifier: Modifier = Modifier, featured: Boolean = false) {
+internal fun LanguagePreferencesButton(library: Library, policy: LearningPolicy?, modifier: Modifier = Modifier, inOverflow: Boolean = false) {
     var open by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val languages = policy?.languages.orEmpty()
-    val label = if (featured || languages.isEmpty()) "Языки" else
+    val label = if (languages.isEmpty()) "Языки" else
         languages.take(2).joinToString(" › ", prefix = "Языки · ") { it.uppercase(java.util.Locale.ROOT) }
-    HomeActionButton(label, policy != null, onClick = { open = true }, modifier = modifier) {
-        HomePreferenceIcon(R.drawable.ic_languages)
+    if (inOverflow) {
+        var menu by remember { mutableStateOf(false) }
+        Box(modifier) {
+            HomeIconControl("more", "Дополнительные настройки") { menu = true }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    leadingIcon = { HomePreferenceIcon(R.drawable.ic_languages) },
+                    enabled = policy != null,
+                    onClick = { menu = false; open = true }
+                )
+            }
+        }
+    } else {
+        HomeActionButton(label, policy != null, onClick = { open = true }, modifier = modifier) {
+            HomePreferenceIcon(R.drawable.ic_languages)
+        }
     }
     if(open && policy!=null) {
         var selected by remember { mutableStateOf(policy.languages) }

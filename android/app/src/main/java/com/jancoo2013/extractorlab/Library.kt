@@ -121,6 +121,9 @@ internal class Library(context: Context, name: String = "videoplayer-local.db",
     var completedImportRefresh: Long? = null // Guarded by recommendationRefresh.
     private val changes = MutableStateFlow(0L)
     val revision = changes.asStateFlow()
+    // Catalog-only discovery changes the revision without clearing admitted home cards.
+    private val homeInvalidations = MutableStateFlow(0L)
+    val homeInvalidation = homeInvalidations.asStateFlow()
     private val viewingChanges = MutableStateFlow(0L)
     val viewingRevision = viewingChanges.asStateFlow()
     private val prefs = MutableStateFlow<Preferences?>(null)
@@ -132,14 +135,22 @@ internal class Library(context: Context, name: String = "videoplayer-local.db",
     suspend fun <T> read(action: LibraryDb.() -> T): T = withContext(dispatcher) { db.action() }
     suspend fun change(action: LibraryDb.() -> Unit) = withContext(dispatcher) { applyChange(action) }
 
-    private fun applyChange(action: LibraryDb.() -> Unit) {
+    suspend fun catalogChange(action: LibraryDb.() -> Unit) = withContext(dispatcher) {
+        applyChange(action, catalogOnly = true)
+    }
+
+    private fun applyChange(action: LibraryDb.() -> Unit, catalogOnly: Boolean = false) {
         db.transaction { db.action() }
         policyState.value = db.policy()
+        if (!catalogOnly) homeInvalidations.value++
         changes.value++
     }
     fun post(notify: Boolean = false, action: LibraryDb.() -> Unit) = executor.execute {
         db.transaction { db.action() }
-        if (notify) changes.value++
+        if (notify) {
+            homeInvalidations.value++
+            changes.value++
+        }
     }
     fun recordViewing(hit: LabProvider.Hit, summary: ViewingSummary, now: Long) = executor.execute {
         val changed = db.transaction { db.saveViewing(hit,summary,now) }
@@ -147,7 +158,7 @@ internal class Library(context: Context, name: String = "videoplayer-local.db",
     }
 
     fun toggleShelf(shelf: Shelf, hit: LabProvider.Hit) = executor.execute {
-        applyChange { toggle(shelf, hit) }
+        applyChange({ toggle(shelf, hit) })
     }
 
     suspend fun saveSettings(preferences: Preferences, personal: Boolean, learning: Boolean, exploration: Double,
@@ -173,6 +184,7 @@ internal class Library(context: Context, name: String = "videoplayer-local.db",
             }
             prefs.value = db.preferences()
             policyState.value = db.policy()
+            homeInvalidations.value++
             changes.value++
         }
 

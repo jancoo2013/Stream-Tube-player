@@ -87,17 +87,20 @@ internal class Rec06Replay(private val scope: LearningPolicy, private val now: L
             admission.metadataQueryAllowed(snapshot, it.language.code)
         }.map { "semantic:${it.language.code}:${it.text}" }.distinct()
     }
+    // Shared admission for new ranking and revalidation of an existing home prefix.
+    fun admits(row: Rec06PublicItem): Boolean {
+        val item = row.candidate.item()
+        return item.id().isNotBlank() && item.id().length <= 192 &&
+            (blocked.isEmpty() || item.channel().isNotBlank()) &&
+            scope.admitsRecommendationLanguage(row.text.language) &&
+            admission.metadataCandidateAllowed(snapshot, item, row.text.language)
+    }
+
     fun rank(input: List<Rec06PublicItem>, profile: Model.Profile, personalized: Boolean, limit: Int,
              previousPage: Set<String> = emptySet(), topicByVideo: Map<String, String> = emptyMap(),
              topicSchedule: Model.TopicSchedule = Model.TopicSchedule(emptyMap(), 0),
              repeatIds: Set<String> = emptySet()): Model.Selection {
-        val eligible = input.filter { row ->
-            val item = row.candidate.item()
-            item.id().isNotBlank() && item.id().length <= 192 &&
-                (blocked.isEmpty() || item.channel().isNotBlank()) &&
-                scope.admitsRecommendationLanguage(row.text.language) &&
-                admission.metadataCandidateAllowed(snapshot, item, row.text.language)
-        }
+        val eligible = input.filter(::admits)
         val queues = eligible.groupBy { it.family to topicByVideo[it.candidate.item().id()] }.values.map { ArrayDeque(it) }
         val bounded = buildList {
             while (size < AdaptiveRanking.MAX_POOL && queues.any { it.isNotEmpty() }) {

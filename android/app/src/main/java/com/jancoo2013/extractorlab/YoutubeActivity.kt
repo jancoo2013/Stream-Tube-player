@@ -370,6 +370,7 @@ class YoutubeActivity : ComponentActivity() {
         val searchList = rememberLazyListState()
         // Save refresh state while opening video, search or Library.
         val feedState = rememberSaveableStateHolder()
+        val homeFeedSession = remember { HomeFeedSession() }
         val channelList = key(channelBrowser.id) { rememberLazyListState() }
         val destination = navigation.destination
         val backAction = navigation.backAction(fullscreen, selected != null, channelBrowser.id != null)
@@ -393,7 +394,7 @@ class YoutubeActivity : ComponentActivity() {
                     }
                     else -> Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                         Box(Modifier.weight(1f)) {
-                            if (destination == Destination.HOME) UnifiedHomePage(homeList, searchList, languagePolicy, allLanguages, feedState) {
+                            if (destination == Destination.HOME) UnifiedHomePage(homeList, searchList, languagePolicy, allLanguages, feedState, homeFeedSession) {
                                 allLanguages = !allLanguages
                             }
                             else if (destination == Destination.LIBRARY)
@@ -421,6 +422,7 @@ class YoutubeActivity : ComponentActivity() {
     @Composable
     private fun UnifiedHomePage(homeList: LazyListState, searchList: LazyListState, languagePolicy: LearningPolicy?,
         allLanguages: Boolean, feedState: androidx.compose.runtime.saveable.SaveableStateHolder,
+        homeFeedSession: HomeFeedSession,
         toggleLanguages: () -> Unit) {
         val search = homeSearch
         val showingResults = search.submittedQuery != null
@@ -442,7 +444,8 @@ class YoutubeActivity : ComponentActivity() {
                         if (search.edit(it)) focus.clearFocus()
                     }
                 },
-                onSubmit = submit
+                onSubmit = submit,
+                overflow = { LanguagePreferencesButton(library, languagePolicy, inOverflow = true) }
             )
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
@@ -450,7 +453,7 @@ class YoutubeActivity : ComponentActivity() {
                 if (showingResults) SearchResults(searchList, languagePolicy, allLanguages, toggleLanguages)
                 else feedState.SaveableStateProvider("home-feed") {
                     HomeRecommendations(library, screenVisible && !playing, homeList, ::inspectFromList,
-                        ::inspectFromRecommendation, playbackActive = playing)
+                        ::inspectFromRecommendation, playbackActive = playing, session = homeFeedSession)
                 }
             }
         }

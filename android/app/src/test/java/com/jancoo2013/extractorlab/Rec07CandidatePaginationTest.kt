@@ -118,6 +118,33 @@ class Rec07CandidatePaginationTest {
         assertEquals(35, library.read { rows("SELECT count(*) FROM rec_cache") { it.getInt(0) }.single() })
     }
 
+    @Test fun automaticContinuationUsesCursorWithoutRestartingExhaustedSource() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val name = "rec09-automatic-continuation.db"
+        context.deleteDatabase(name)
+        val library = Library(context, name)
+        val token = Page("continuation")
+        refreshRecommendations(library, false, { now }, fetchPage = { _, cursor ->
+            assertNull(cursor)
+            page(1..40, token)
+        })
+        val before = library.homeInvalidation.value
+        val outcome = refreshRecommendations(library, false, { now + 11_000 },
+            continuation = true, fetchPage = { _, cursor ->
+                assertSame(token, cursor)
+                page(35..74)
+            })
+        assertEquals(RefreshOutcome(1, 0), outcome)
+        assertEquals(before, library.homeInvalidation.value)
+        assertEquals(74, library.read {
+            rows("SELECT count(DISTINCT video_id) FROM rec_cache") { it.getInt(0) }.single()
+        })
+        assertEquals(RefreshOutcome(0, 0), refreshRecommendations(library, false, { now + 22_000 },
+            continuation = true, fetchPage = { _, _ -> error("exhausted source must not restart early") }))
+        library.change { exclude("video", hit(1).id(), "Hidden") }
+        assertEquals(before + 1, library.homeInvalidation.value)
+    }
+
     @Test fun cursorBoundsScopeAndRepeatedToken() {
         val store = DiscoveryCursors()
         val policy = LearningPolicy(true, true, .2, 0)

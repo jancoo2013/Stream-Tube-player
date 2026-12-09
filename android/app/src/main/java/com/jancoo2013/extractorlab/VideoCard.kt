@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.jancoo2013.extractorlab
 
+import android.graphics.Bitmap
+
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
@@ -42,15 +45,26 @@ internal fun ChannelInitial(channel: String) {
 }
 
 @Composable
-internal fun VideoPreview(hit: LabProvider.Hit, modifier: Modifier, contentScale: ContentScale = ContentScale.Crop) {
+private fun videoThumbnail(hit: LabProvider.Hit): Bitmap? {
     val thumbnail = hit.thumbnail()
-    val bitmap by produceState<android.graphics.Bitmap?>(null, hit.id(), thumbnail) {
-        value = null
-        value = ThumbnailLoader.loadVideo(hit.id(), thumbnail)
+    return key(hit.id(), thumbnail) {
+        val bitmap by produceState<Bitmap?>(null) {
+            value = ThumbnailLoader.loadVideo(hit.id(), thumbnail)
+        }
+        bitmap
     }
+}
+
+@Composable
+internal fun VideoPreview(hit: LabProvider.Hit, modifier: Modifier, contentScale: ContentScale = ContentScale.Crop) {
+    VideoPreview(hit, videoThumbnail(hit), modifier, contentScale)
+}
+
+@Composable
+private fun VideoPreview(hit: LabProvider.Hit, bitmap: Bitmap?, modifier: Modifier, contentScale: ContentScale) {
+    val image = remember(bitmap) { bitmap?.asImageBitmap() }
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-        val image = bitmap
-        if (image != null) Image(image.asImageBitmap(), contentDescription = null,
+        if (image != null) Image(image, contentDescription = null,
             modifier = Modifier.fillMaxSize(), contentScale = contentScale)
         else Text(stringResource(R.string.youtube_preview), color = MaterialTheme.colorScheme.onSurfaceVariant)
         VideoDuration.format(hit.duration())?.let {
@@ -73,16 +87,26 @@ internal fun VideoCard(hit: LabProvider.Hit, enabled: Boolean, onChannel: ((Stri
 internal fun VideoCardLayout(hit: LabProvider.Hit, enabled: Boolean, onChannel: ((String) -> Unit)? = null,
     compact: Boolean = false, reason: String = "", actions: (@Composable () -> Unit)? = null,
     onClick: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = if (compact) 0.dp else 4.dp,
-        vertical = if (compact) 0.dp else 4.dp)
-        .studioPanel(radius = if (compact) 12.dp else 20.dp, elevation = if (compact) 3.dp else 10.dp)
+    val colors = MaterialTheme.colorScheme
+    val bitmap = videoThumbnail(hit)
+    val ambient = key(bitmap) {
+        val tint by produceState(Color.Unspecified) {
+            if (bitmap != null) value = ThumbnailAmbient.colorFor(bitmap)
+        }
+        tint
+    }
+    Column(Modifier.fillMaxWidth()
+        .padding(horizontal = if (compact) 4.dp else 8.dp, vertical = 3.dp)
+        .ambientVideoSurface(ambient, colors)
         .clickable(enabled = enabled, onClick = onClick)) {
-        VideoPreview(hit, Modifier.fillMaxWidth().padding(if (compact) 1.dp else 8.dp).aspectRatio(16f / 9f)
-            .clip(RoundedCornerShape(if (compact) 10.dp else 12.dp)),
+        VideoPreview(hit, bitmap,
+            Modifier.fillMaxWidth().padding(1.dp).aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(13.dp)),
             contentScale = if (compact) ContentScale.Fit else ContentScale.Crop)
-        Row(Modifier.fillMaxWidth().padding(horizontal = if (compact) 6.dp else 12.dp,
-            vertical = if (compact) 5.dp else 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
+        Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = if (actions == null) 10.dp else 4.dp,
+            top = 6.dp, bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.then(if (enabled && hit.channelId() != null && onChannel != null)
                 Modifier.clickable { hit.channelId()?.let { onChannel?.invoke(it) } } else Modifier)) {
                 ChannelInitial(hit.channel().orEmpty())
