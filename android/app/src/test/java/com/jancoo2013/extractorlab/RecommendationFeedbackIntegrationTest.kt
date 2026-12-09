@@ -86,14 +86,36 @@ class RecommendationFeedbackIntegrationTest {
         assertTrue("Exercise the actual shipping engine", first.feed.engine2Used)
         assertTrue("Fixture must have an exposed prefix and a substantial unexposed tail", first.feed.rows.size >= 20)
         val prefix = first.feed.rows.take(5)
-        val rejected = first.feed.rows.drop(5).first { it.hit.title().contains("Quantum") }.hit
+        val prefixIds = prefix.map { it.hit.id() }
+        val exposed = prefixIds.toSet()
+        // Compare equal-size newly ranked pages, rather than requiring a demoted
+        // candidate to survive in the first page after its score was reduced.
+        val baseline = readHomeCapture(library, 0, 0, emptySet(), emptySet(), first,
+            exposed = exposed, rerank = true)
+        val beforeTail = baseline.feed.rows.drop(prefix.size)
+        assertEquals("Baseline page size", HOME_REFRESH_PAGE, beforeTail.size)
+        val rejected = beforeTail.first { it.hit.title().contains("Quantum") }.hit
+        val beforeRelated = beforeTail.count { it.hit.title().contains("Quantum") && it.hit.id() != rejected.id() }
+        assertTrue("Baseline must contain independent related alternatives", beforeRelated > 0)
         library.change { excludeRecommendation(rejected, false) }
-        val updated = readHomeCapture(library, 0, 0, emptySet(), emptySet(), first, exposed = prefix.map { it.hit.id() }.toSet())
-        assertTrue(updated.feedbackRevision > first.feedbackRevision)
-        assertEquals(prefix.map { it.hit.id() }, updated.feed.rows.take(5).map { it.hit.id() })
-        assertFalse(updated.feed.rows.any { it.hit.id() == rejected.id() })
-        assertTrue(updated.feed.rows.drop(5).any { (it.score.parts()["rejection"] ?: 0.0) < 0.0 })
-        assertEquals(updated.feed.rows.size, updated.feed.rows.map { it.hit.id() }.toSet().size)
+        val updated = readHomeCapture(library, 0, 0, emptySet(), emptySet(), first, exposed = exposed)
+        val afterTail = updated.feed.rows.drop(prefix.size)
+        assertTrue("Feedback revision must advance", updated.feedbackRevision > first.feedbackRevision)
+        assertEquals("Exposed prefix must retain its order", prefixIds, updated.feed.rows.take(prefix.size).map { it.hit.id() })
+        assertFalse("Exact exclusion must hold", updated.feed.rows.any { it.hit.id() == rejected.id() })
+        assertEquals("Feedback must not reduce a fillable page", HOME_REFRESH_PAGE, afterTail.size)
+        val afterRelated = afterTail.count { it.hit.title().contains("Quantum") }
+        assertTrue("Independent related exposure must decrease: $beforeRelated -> $afterRelated", afterRelated < beforeRelated)
+        assertEquals("No duplicate IDs", updated.feed.rows.size, updated.feed.rows.map { it.hit.id() }.toSet().size)
+        // Inspect the full eligible pool separately: it still contains related
+        // alternatives, but their scores are penalized. No hard topic veto.
+        val full = library.read { recommendations(now = System.currentTimeMillis()).rows }
+        val similar = full.filter { it.hit.title().contains("Quantum") }
+        assertTrue("Related candidates must remain eligible", similar.isNotEmpty())
+        assertTrue("All related candidates carry a negative adjustment",
+            similar.all { (it.score.parts()["rejection"] ?: 0.0) < 0.0 })
+        assertTrue("Unrelated candidates must not carry a negative adjustment",
+            full.filterNot { it.hit.title().contains("Quantum") }.all { (it.score.parts()["rejection"] ?: 0.0) == 0.0 })
     }
 
     @Test fun savedActionsAreIdempotentAndRetractPositiveEvidence() {

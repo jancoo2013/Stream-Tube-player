@@ -2,7 +2,7 @@ name: Stream Tube unsigned verification
 
 on:
   # Deliberately requested QA snapshots only; ordinary source pushes do not run CI.
-  # QA snapshot: 63cba8db03266ecb29b36fb2794b7f2d48d5595e
+  # QA snapshot: 54b6dddc41e57190ed9e1ec424dece6f0fa9fb39
   push:
     branches:
       - qa/rec-09-ui04
@@ -238,6 +238,25 @@ jobs:
             sleep "$delay"
           done
           exit 1
+
+      - name: Report exact failed test assertions
+        if: failure()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          for path in sorted(Path('android').glob('**/build/test-results/**/TEST-*.xml')):
+              try:
+                  suite = ET.parse(path).getroot()
+              except (ET.ParseError, OSError):
+                  continue
+              for case in suite.findall('testcase'):
+                  for node in list(case.findall('failure')) + list(case.findall('error')):
+                      print(path.parent.name, case.get('classname'), case.get('name'))
+                      print((node.get('message') or '')[:1500])
+                      print((node.text or '')[:3500])
+          PY
 
       - name: Verify REC-09–14B and regression tests ran in both variants
         shell: bash
