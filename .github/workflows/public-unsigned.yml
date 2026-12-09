@@ -1,6 +1,13 @@
 name: Stream Tube unsigned verification
 
 on:
+  # Deliberately requested QA snapshots only; ordinary source pushes do not run CI.
+  # QA snapshot: f0564e3ab6e63d792de9a76e1da28c39c031e71a
+  push:
+    branches:
+      - qa/rec-09-ui04
+    paths:
+      - '.github/workflows/public-unsigned.yml'
   workflow_dispatch:
     inputs:
       upload_unsigned:
@@ -21,13 +28,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - name: Verify QA dispatch authorization
+      - name: Verify QA event authorization
         env:
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          case "$GITHUB_EVENT_NAME" in workflow_dispatch|push) ;; *) exit 1 ;; esac
           test "$GITHUB_REPOSITORY" = jancoo2013/Stream-Tube-player
           test "$GITHUB_REF" = refs/heads/qa/rec-09-ui04
           test "$GITHUB_ACTOR" = jancoo2013
