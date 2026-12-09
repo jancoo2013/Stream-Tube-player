@@ -15,6 +15,7 @@ internal data class RankingSignals(
     val exposures: Int = 0,
     val session: Double = 0.0,
     val rejectionPenalty: Double = 0.0,
+    val saturationMultiplier: Double = 1.0,
 )
 
 internal data class RankingCandidate(
@@ -148,6 +149,10 @@ internal object AdaptiveRanking {
             )
             if (settings.rejectionEnabled && s.rejectionPenalty.isFinite() && s.rejectionPenalty > 0) {
                 contributions["rejection"] = -s.rejectionPenalty.coerceAtMost(NegativeFeedback.MAX_PENALTY)
+            }
+            if (home != null && settings.sessionEnabled) {
+                val adjustment = HomeSaturation.scoreAdjustment(s.saturationMultiplier)
+                if (adjustment < 0.0) contributions["saturation"] = adjustment
             }
             val score = contributions.values.sum()
             RankedVideo(c, contributions, score, score)

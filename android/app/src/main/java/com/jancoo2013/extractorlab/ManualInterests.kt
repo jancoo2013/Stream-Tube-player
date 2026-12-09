@@ -407,6 +407,15 @@ internal object ManualInterests {
             .maxWithOrNull(compareBy<Map.Entry<String, Double>> { it.value }.thenBy { it.key })?.key
     }
 
+    /** Require corroborated metadata and a single strongest topic for saturation. */
+    fun saturationTopic(item: Model.Item, manual: List<ManualTopic> = emptyList(), scheduled: String? = null): String? {
+        val evidence = diversityMatches(item, manual, emptySet()).ifEmpty { importTopicStrengths(item) }
+        val strongest = evidence.values.maxOrNull() ?: return null
+        if (strongest < HomeSaturation.MIN_TOPIC_CONFIDENCE) return null
+        val resolved = evidence.entries.singleOrNull { it.value == strongest }?.key ?: return null
+        return resolved.takeIf { scheduled == null || it == scheduled }
+    }
+
     fun diversityMatches(item: Model.Item, manual: List<ManualTopic>, imported: Set<String>): Map<String, Double> {
         val classified by lazy { importTopicStrengths(item) }
         val matches = manual.mapNotNull { topic ->

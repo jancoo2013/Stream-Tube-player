@@ -69,14 +69,17 @@ internal class NegativeFeedback(
         private const val WIDER = 0.28
 
         fun item(id: String, title: String?): Model.Item? {
-            val raw = Model.item(id, null, title?.take(240), null, null, 0, 0)
+            return narrowItem(Model.item(id, null, title?.take(240), null, null, 0, 0))
+        }
+
+        fun narrowItem(raw: Model.Item): Model.Item? {
             val tokens = raw.titleTokens().filterTo(hashSetOf(), InterestLanguage::isContentWord)
             if (tokens.size < 3) return null
             val words = raw.words().filterKeys { term ->
                 term in tokens || (' ' in term && term.substringBefore(' ') in tokens &&
                     term.substringAfter(' ') in tokens)
             }
-            return Model.Item(id, "", words, "", "", 0, "", tokens, emptyMap())
+            return Model.Item(raw.id(), "", words, "", "", 0, "", tokens, emptyMap())
         }
 
         private fun similarity(a: Model.Item, b: Model.Item): Double {

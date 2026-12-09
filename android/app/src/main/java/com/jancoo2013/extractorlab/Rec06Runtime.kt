@@ -109,7 +109,8 @@ internal class Rec06Replay(private val scope: LearningPolicy, private val now: L
              topicSchedule: Model.TopicSchedule = Model.TopicSchedule(emptyMap(), 0),
              repeatIds: Set<String> = emptySet(), home: Model.HomeRankContext? = null,
              sessionBonuses: Map<String, Double> = emptyMap(),
-             negativeFeedback: NegativeFeedback? = null): Model.Selection {
+             negativeFeedback: NegativeFeedback? = null,
+             saturationMultiplier: ((Model.Item, String) -> Double)? = null): Model.Selection {
         val eligible = input.filter(::admits)
         val queues = eligible.groupBy { it.family to topicByVideo[it.candidate.item().id()] }.values.map { group ->
             // Sample the bounded ranking pool across channels within each source/topic.
@@ -174,7 +175,8 @@ internal class Rec06Replay(private val scope: LearningPolicy, private val now: L
                 novelChannel = item.channel().isNotBlank() && item.channel() !in observedChannels,
                 novelVideo = !row.candidate.seen(), exposures = if (item.id() in previousPage) 1 else 0,
                 session = sessionBonuses[item.id()] ?: 0.0,
-                rejectionPenalty = negativeFeedback?.penalty(row.text.title) ?: 0.0),
+                rejectionPenalty = negativeFeedback?.penalty(row.text.title) ?: 0.0,
+                saturationMultiplier = saturationMultiplier?.invoke(item, row.text.title) ?: 1.0),
                 topic = strongest?.first?.parentId ?: strongest?.first?.id,
                 subtopic = strongest?.first?.id, sourceFamily = row.family)
         }

@@ -9,11 +9,17 @@ final class RecommendationModel {
     /** Weighted draws with a soft increase after an unusually long absence. */
     static final class TopicSchedule {
         private final Map<String, Double> weights = new TreeMap<>();
+        private final Map<String, Double> saturationMultipliers;
         private final Map<String, Integer> last = new HashMap<>();
         private final Random random;
         private int position;
 
         TopicSchedule(Map<String, Double> weights, long seed) {
+            this(weights, seed, Map.of());
+        }
+
+        TopicSchedule(Map<String, Double> weights, long seed, Map<String, Double> saturationMultipliers) {
+            this.saturationMultipliers = saturationMultipliers;
             random = new Random(seed);
             weights.forEach((topic, weight) -> {
                 if (!topic.isEmpty() && Double.isFinite(weight) && weight > 0) this.weights.put(topic, weight);
@@ -39,7 +45,8 @@ final class RecommendationModel {
                 double weight = entry.getValue();
                 int gap = position - last.getOrDefault(topic, 0);
                 double pressure = topic.isEmpty() ? 0 : Math.max(0, gap * weight / total - 2);
-                double arrival = -Math.log1p(-random.nextDouble()) / (weight * (1 + Math.min(3, pressure)));
+                double multiplier = saturationMultipliers.getOrDefault(topic, 1.0);
+                double arrival = -Math.log1p(-random.nextDouble()) / (weight * (1 + Math.min(3, pressure)) * multiplier);
                 if (arrival < earliest) {
                     first = topic;
                     earliest = arrival;
@@ -315,6 +322,17 @@ final class RecommendationModel {
             Map<String,Double> languagePriority, Map<String,Integer> languageRanks, Map<String,Double> manualPriority,
             Map<String,String> topicByVideo, TopicSchedule topicSchedule, Set<String> repeatIds, HomeRankContext home,
             Map<String,Double> sessionBonuses, Map<String,Double> rejectionPenalties) {
+        return select(pool, p, context, personal, dismissed, blocked, now, explore, limit, languagePriority,
+                languageRanks, manualPriority, topicByVideo, topicSchedule, repeatIds, home, sessionBonuses,
+                rejectionPenalties, Map.of());
+    }
+
+    static Selection select(List<Candidate> pool, Profile p, Item context, boolean personal,
+            Set<String> dismissed, Set<String> blocked, long now, double explore, int limit,
+            Map<String,Double> languagePriority, Map<String,Integer> languageRanks, Map<String,Double> manualPriority,
+            Map<String,String> topicByVideo, TopicSchedule topicSchedule, Set<String> repeatIds, HomeRankContext home,
+            Map<String,Double> sessionBonuses, Map<String,Double> rejectionPenalties,
+            Map<String,Double> saturationAdjustments) {
         List<Score> remaining = new ArrayList<>();
         Set<String> ids = new HashSet<>();
         int excluded = 0, duplicates = 0;
@@ -329,13 +347,15 @@ final class RecommendationModel {
             double session = sessionBonuses.getOrDefault(v.id, 0.);
             // The caller supplies calibrated penalties only when learning and personalization are enabled.
             double rejection = rejectionPenalties.getOrDefault(v.id, 0.);
-            if (bonus > 0. || manual != 0. || session > 0. || rejection > 0.) {
+            double saturation = home != null ? saturationAdjustments.getOrDefault(v.id, 0.) : 0.;
+            if (bonus > 0. || manual != 0. || session > 0. || rejection > 0. || saturation < 0.) {
                 Map<String,Double> parts = new LinkedHashMap<>(base.parts);
                 if(bonus>0.) parts.put("languagePriority",bonus);
                 if(manual!=0.) parts.put("manualPriority",manual);
                 if (session > 0.) parts.put("session", session);
                 if (rejection > 0.) parts.put("rejection", -rejection);
-                remaining.add(new Score(c, parts, base.total + bonus + manual + session - rejection,
+                if (saturation < 0.) parts.put("saturation", saturation);
+                remaining.add(new Score(c, parts, base.total + bonus + manual + session - rejection + saturation,
                         manual > .055 ? "manual" : session > .055 ? "session" : base.reason));
             } else remaining.add(base);
         }

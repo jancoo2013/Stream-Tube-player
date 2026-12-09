@@ -139,6 +139,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
     val feedback by library.feedback.collectAsState()
     val actionsOwner = rememberRecommendationActions(library)
     val policy by library.recPolicy.collectAsState()
+    val impressionRevision by library.homeImpressionRevision.collectAsState()
     SubscriptionDiscoveryUpdates(library, online && policy?.personal == true)
     // Saved by the screen-level SaveableStateHolder across video/search/library navigation.
     var refresh by rememberSaveable { mutableIntStateOf(0) }
@@ -169,16 +170,26 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
             .collect { session.exposed.addAll(it) }
     }
 
-    suspend fun readFeed(retained: HomeFeedCapture? = null, append: Boolean = false, rerank: Boolean = false): HomeFeedCapture {
+    fun saturationScope(): Pair<LearningPolicy, Long>? = library.recPolicy.value
+        ?.takeIf { it.personal && it.learning }?.let { it to library.homeImpressionRevision.value }
+
+    suspend fun readFeed(retained: HomeFeedCapture? = null, append: Boolean = false, rerank: Boolean = false,
+                         prepareTail: Boolean = false): HomeFeedCapture {
         val requestedRefresh = refresh
         val rotation = rotationTakeoutRevision
         val previous = previousPage.toSet()
         val recent = recentRefreshIds.toSet()
+        val impressionScope = saturationScope()
+        val saturation = impressionScope?.let { session.impressions.saturationInput(it, SystemClock.elapsedRealtime()) }
+        if (prepareTail && retained != null && saturation == null && !retained.saturationApplied &&
+            !retained.needsSessionRerank(library.sessionRevision.value)) return retained
+        val reorder = rerank || (prepareTail && (saturation != null || retained?.saturationApplied == true))
         return readWithHomeExposure(retained, exposed = {
             if (session.capture?.refresh == requestedRefresh) session.exposed.addAll(displayedIds())
             session.exposed.toSet()
-        }, rerank = rerank) { exposed ->
-            readHomeCapture(library, requestedRefresh, rotation, previous, recent, retained, append, exposed, rerank)
+        }, rerank = reorder) { exposed ->
+            readHomeCapture(library, requestedRefresh, rotation, previous, recent, retained, append, exposed, reorder,
+                impressionScope, saturation)
         }
     }
 
@@ -304,10 +315,10 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
         snapshotFlow { homeNearEnd(list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1, limit) }
             .first { it }
         val old = session.capture
-        if (old != null && old.needsSessionRerank(sessionRevision)) {
+        if (old != null) {
             try {
-                val updated = readFeed(old)
-                publish(old, updated)
+                val updated = readFeed(old, prepareTail = true)
+                if (updated !== old) publish(old, updated)
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { partial = true }
         }
@@ -356,21 +367,26 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
     val impressionRows by rememberUpdatedState(remember(visible) { visible.associateBy { it.hit.id() } })
     val view = LocalView.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(list, refresh, policy, playbackActive, view, lifecycle) {
-        if (session.impressions.setScope(policy)) recentRefreshIds = arrayListOf()
-        if (policy == null || playbackActive) return@LaunchedEffect
+    LaunchedEffect(list, refresh, policy, impressionRevision, playbackActive, view, lifecycle) {
+        val currentPolicy = policy
+        // REC-15A rotation can still collect qualified impressions with learning paused.
+        val impressionScope = currentPolicy?.let { it to impressionRevision }
+        if (session.impressions.setScope(impressionScope)) recentRefreshIds = arrayListOf()
+        if (currentPolicy == null || playbackActive) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             try {
                 while (true) {
                     if (view.isShown && view.hasWindowFocus() &&
-                        session.capture?.refresh == refresh && session.capture?.policy == policy) {
+                        session.capture?.refresh == refresh && session.capture?.policy == currentPolicy &&
+                        library.recPolicy.value == currentPolicy && library.homeImpressionRevision.value == impressionRevision) {
                         val layout = list.layoutInfo
                         val cards = layout.visibleItemsInfo.mapNotNull { item ->
                             val id = item.key as? String ?: return@mapNotNull null
                             val row = impressionRows[id] ?: return@mapNotNull null
                             if (!qualifiesHomeImpression(item.offset, item.size,
                                     layout.viewportStartOffset, layout.viewportEndOffset)) return@mapNotNull null
-                            VisibleHomeCard(row.hit.id(), row.hit.channelId()?.takeIf(NetworkPolicy::validChannelId))
+                            VisibleHomeCard(row.hit.id(), row.hit.channelId()?.takeIf(NetworkPolicy::validChannelId),
+                                row.hit.title().orEmpty().take(240), row.saturationTopic)
                         }
                         session.impressions.sample(refresh, SystemClock.elapsedRealtime(), cards)
                     } else session.impressions.pause()

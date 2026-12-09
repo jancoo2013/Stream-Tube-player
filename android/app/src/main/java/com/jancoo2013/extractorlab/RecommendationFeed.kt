@@ -11,7 +11,7 @@ private const val PUBLIC = "public:overview"
 internal const val REFRESH_BUDGET = 3
 internal data class RecRow(val hit: LabProvider.Hit, val reason: String, val score: Model.Score,
     val stamp: RecommendationStamp? = null, val repeatWatch: Boolean = false,
-    val catalogText: String? = null, val catalogLanguage: String? = null)
+    val catalogText: String? = null, val catalogLanguage: String? = null, val saturationTopic: String? = null)
 internal data class FeedSnapshot(val rows: List<RecRow>, val resume: List<LabProvider.Hit>, val personalized: Boolean,
     val sources: Map<String,Int>, val cached: Int, val filtered: Int, val duplicates: Int, val lastSuccess: Long,
     val observations: Int, val topics: List<String>, val channels: List<String>, val attempts: Int, val recentFailure: Boolean,
@@ -51,7 +51,8 @@ internal fun LibraryDb.recommendations(current: LabProvider.Hit? = null, related
                                        retainedHomeRows: List<RecRow> = emptyList(),
                                        homeSeenIds: Set<String> = emptySet(),
                                        homeAppendLimit: Int = 60,
-                                       homeSeed: Long = 0): FeedSnapshot {
+                                       homeSeed: Long = 0,
+                                       saturationInput: HomeSaturationInput? = null): FeedSnapshot {
     require(homeAppendLimit in 0..60)
     require(current == null || (retainedHomeRows.isEmpty() && homeSeenIds.isEmpty()))
     val settings = policy()
@@ -198,8 +199,30 @@ internal fun LibraryDb.recommendations(current: LabProvider.Hit? = null, related
         val item = it.item()
         ManualInterests.diversityTopic(item, diversityManual, diversityImports)?.let { topic -> item.id() to topic }
     }.toMap()
+    val homeSaturationEnabled = current == null && settings.personal && settings.learning
+    val exclusive = ManualInterests.exclusiveTopic(settings.manualTopics) != null
+    fun saturationTopic(item: Model.Item): String? =
+        if (homeSaturationEnabled && !exclusive)
+            ManualInterests.saturationTopic(item, diversityManual, topicByVideo[item.id()])
+        else null
+    val saturation = saturationInput?.takeIf { homeSaturationEnabled && homeAppendLimit > 0 }?.let { input ->
+        val impressions = input.impressions.filter { it.videoId !in dismissed && it.channelId !in blocked }
+        val watchTopics = if (exclusive || impressions.none { it.broadTopic != null }) emptyMap()
+            else session.topics.mapNotNull { watch ->
+                saturationTopic(watch.item())?.let { watch.item().id() to it }
+            }.toMap()
+        HomeSaturation(input.copy(impressions = impressions), session, watchTopics)
+    }
     val topicSchedule = Model.TopicSchedule(diversityWeights,
-        settings.epoch xor homeSeed xor previousPage.hashCode().toLong() xor homeSeenIds.hashCode().toLong())
+        settings.epoch xor homeSeed xor previousPage.hashCode().toLong() xor homeSeenIds.hashCode().toLong(),
+        saturation?.broadMultipliers.orEmpty())
+    val saturationMultiplier: ((Model.Item, String) -> Double)? = saturation?.let { snapshot ->
+        { item: Model.Item, title: String ->
+            val unscheduledTopic = if (snapshot.broadMultipliers.isNotEmpty() &&
+                topicByVideo[item.id()] !in diversityWeights) saturationTopic(item) else null
+            snapshot.multiplier(item, title, unscheduledTopic)
+        }
+    }
     if (topicSchedule.active()) for (row in retained.takeLast(256)) {
         topicSchedule.advance(topicByVideo[row.hit.id()].orEmpty())
     }
@@ -213,7 +236,7 @@ internal fun LibraryDb.recommendations(current: LabProvider.Hit? = null, related
     val selection = if (current == null && homeAppendLimit == 0) Model.Selection(emptyList(), 0, 0)
     else if (runtime != null) {
         runtime.rank(pageCandidates.map(::publicItem), data.profile, personalized, selectionLimit,
-            previousPage, topicByVideo, topicSchedule, repeatIds, homeRank, sessionBonuses, feedback)
+            previousPage, topicByVideo, topicSchedule, repeatIds, homeRank, sessionBonuses, feedback, saturationMultiplier)
     } else Model.select(pageCandidates,data.profile,current?.item(),personalized,
         hidden,blocked,now,settings.exploration,selectionLimit, candidates.associate { it.item().id() to ContentLanguages.priority(languages[it.item().id()],settings) },
         if(settings.languages.isEmpty()) emptyMap() else candidates.associate { it.item().id() to ContentLanguages.rank(languages[it.item().id()],settings) },
@@ -222,6 +245,13 @@ internal fun LibraryDb.recommendations(current: LabProvider.Hit? = null, related
         if (feedback == null) emptyMap() else pageCandidates.associate { c ->
             val id = c.item().id()
             id to feedback.penalty(groups.getValue(id).maxByOrNull { it.item.words().size }!!.hit.title().orEmpty())
+        }, if (saturationMultiplier == null) emptyMap() else buildMap {
+            for (candidate in pageCandidates) {
+                val item = candidate.item()
+                val title = groups.getValue(item.id()).maxByOrNull { it.item.words().size }!!.hit.title().orEmpty()
+                val adjustment = HomeSaturation.scoreAdjustment(saturationMultiplier(item, title))
+                if (adjustment < 0.0) put(item.id(), adjustment)
+            }
         })
     val rows = selection.rows().map {
         val hit = groups.getValue(it.candidate().item().id()).first().hit
@@ -251,7 +281,8 @@ internal fun LibraryDb.recommendations(current: LabProvider.Hit? = null, related
         val evidence = groups.getValue(hit.id()).maxByOrNull { it.item.words().size }!!
         RecRow(hit,listOf(manualLabel,reason,languageLabel).filter { it.isNotBlank() }.joinToString(" · "),it,
             repeatWatch = hit.id() in repeatIds, catalogText = evidence.snippet,
-            catalogLanguage = audioEvidence[hit.id()] ?: evidence.item.language())
+            catalogLanguage = audioEvidence[hit.id()] ?: evidence.item.language(),
+            saturationTopic = saturationTopic(it.candidate().item()))
     }
     val topics = data.localTerms.take(5).map { word ->
         val key = "t:"+word

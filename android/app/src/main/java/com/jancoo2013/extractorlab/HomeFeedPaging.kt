@@ -52,7 +52,8 @@ internal data class HomeFeedCapture(
     val seenIds: Set<String>,
     val sessionRevision: Long = 0,
     val sessionRecheckAt: Long? = null,
-    val feedbackRevision: Long = 0
+    val feedbackRevision: Long = 0,
+    val saturationApplied: Boolean = false
 ) {
     fun needsSessionRerank(revision: Long, now: Long = System.currentTimeMillis()): Boolean =
         sessionRevision != revision || (sessionRecheckAt != null && now >= sessionRecheckAt)
@@ -149,9 +150,14 @@ internal suspend fun readHomeCapture(
     library: Library, refresh: Int, rotationTakeoutRevision: Long,
     previousPage: Set<String>, recentRefreshIds: Set<String>,
     retained: HomeFeedCapture? = null, append: Boolean = false,
-    exposed: Set<String>? = null, rerank: Boolean = false
+    exposed: Set<String>? = null, rerank: Boolean = false,
+    saturationScope: Pair<LearningPolicy, Long>? = null,
+    saturationInput: HomeSaturationInput? = null,
 ): HomeFeedCapture = library.read {
     val p = policy()
+    val saturation = saturationInput.takeIf {
+        p.personal && p.learning && saturationScope == (p to library.homeImpressionRevision.value)
+    }
     val old = retained?.takeIf { it.policy == p && it.refresh == refresh }
     val now = System.currentTimeMillis()
     val sessionRevision = library.sessionRevision.value
@@ -164,11 +170,12 @@ internal suspend fun readHomeCapture(
     val seen = old?.seenIds.orEmpty() - discardedTail.toSet()
     val feed = when {
         old != null -> recommendations(now = now, retainedHomeRows = prefix, homeSeenIds = seen,
-            homeAppendLimit = if (append || reorder) HOME_REFRESH_PAGE else 0, homeSeed = refresh.toLong())
+            homeAppendLimit = if (append || reorder) HOME_REFRESH_PAGE else 0, homeSeed = refresh.toLong(),
+            saturationInput = saturation)
         rotationTakeoutRevision == p.takeoutRevision && previousPage.isNotEmpty() ->
             homeRefreshRecommendations(previousPage, recentRefreshIds, now = now, seed = refresh.toLong(),
-                impressionIds = recentRefreshIds)
-        else -> recommendations(now = now, homeSeed = refresh.toLong())
+                impressionIds = recentRefreshIds, saturationInput = saturation)
+        else -> recommendations(now = now, homeSeed = refresh.toLong(), saturationInput = saturation)
     }
     val recheckAt = when {
         old != null && !reorder -> old.sessionRecheckAt
@@ -176,5 +183,6 @@ internal suspend fun readHomeCapture(
         else -> null
     }
     HomeFeedCapture(feed, p, library.revision.value, library.homeInvalidation.value,
-        library.viewingRevision.value, refresh, seen + feed.rows.map { it.hit.id() }, sessionRevision, recheckAt, feedbackRevision)
+        library.viewingRevision.value, refresh, seen + feed.rows.map { it.hit.id() }, sessionRevision, recheckAt, feedbackRevision,
+        saturationApplied = if (old != null && !append && !reorder) old.saturationApplied else saturation != null)
 }

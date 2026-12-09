@@ -153,13 +153,20 @@ internal class Library(context: Context, name: String = "videoplayer-local.db",
     val preferences = prefs.asStateFlow()
     private val policyState = MutableStateFlow<LearningPolicy?>(null)
     val recPolicy = policyState.asStateFlow()
+    private val impressionScopeChanges = MutableStateFlow(0L)
+    val homeImpressionRevision = impressionScopeChanges.asStateFlow()
+    private fun publishPolicy() {
+        val next = db.policy()
+        if (next != policyState.value) impressionScopeChanges.value++
+        policyState.value = next
+    }
     private val feedbackState = MutableStateFlow(RecommendationFeedbackState())
     val feedback = feedbackState.asStateFlow()
     private fun publishFeedback(force: Boolean = false) {
         if (force || feedbackState.value.revision != db.feedbackGeneration)
             feedbackState.value = RecommendationFeedbackState(db.feedbackGeneration, db.recommendationExclusions())
     }
-    init { executor.execute { publishFeedback(true); policyState.value = db.policy(); prefs.value = db.preferences() } }
+    init { executor.execute { publishFeedback(true); publishPolicy(); prefs.value = db.preferences() } }
 
     suspend fun <T> read(action: LibraryDb.() -> T): T = withContext(dispatcher) { db.action() }
     suspend fun change(action: LibraryDb.() -> Unit) = withContext(dispatcher) { applyChange(action) }
@@ -171,7 +178,7 @@ internal class Library(context: Context, name: String = "videoplayer-local.db",
     private fun applyChange(action: LibraryDb.() -> Unit, catalogOnly: Boolean = false) {
         db.transaction { db.action() }
         publishFeedback()
-        policyState.value = db.policy()
+        publishPolicy()
         if (!catalogOnly) homeInvalidations.value++
         changes.value++
     }
@@ -224,7 +231,7 @@ internal class Library(context: Context, name: String = "videoplayer-local.db",
                 if (engine2 != null && current.engine2 != engine2) db.recSetting("engine2", engine2.toString())
             }
             prefs.value = db.preferences()
-            policyState.value = db.policy()
+            publishPolicy()
             homeInvalidations.value++
             changes.value++
         }

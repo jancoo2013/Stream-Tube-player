@@ -15,10 +15,12 @@ internal fun qualifiesHomeImpression(offset: Int, size: Int, start: Int, end: In
     return visible * 2 >= minOf(size.toLong(), end.toLong() - start)
 }
 
-internal data class VisibleHomeCard(val videoId: String, val channelId: String?)
+internal data class VisibleHomeCard(val videoId: String, val channelId: String?,
+    val title: String? = null, val broadTopic: String? = null)
 internal data class HomeImpression(
     val videoId: String, val channelId: String?, val generation: Int,
-    val firstSeenAt: Long, val lastSeenAt: Long, val dwellMs: Long
+    val firstSeenAt: Long, val lastSeenAt: Long, val dwellMs: Long,
+    val title: String? = null, val broadTopic: String? = null
 )
 
 /** Activity-local presentation telemetry, never watch/rejection evidence. Main-thread only.
@@ -64,7 +66,8 @@ internal class HomeImpressions {
             val key = refresh to card.videoId
             val old = records.remove(key)
             records[key] = HomeImpression(card.videoId, card.channelId ?: old?.channelId,
-                refresh, old?.firstSeenAt ?: start, now, maxOf(old?.dwellMs ?: 0L, dwell))
+                refresh, old?.firstSeenAt ?: start, now, maxOf(old?.dwellMs ?: 0L, dwell),
+                card.title, card.broadTopic)
         }
         while (records.size > MAX_IMPRESSIONS) records.remove(records.keys.first())
     }
@@ -76,6 +79,12 @@ internal class HomeImpressions {
     fun recent(now: Long): List<HomeImpression> {
         prune(now)
         return records.values.toList()
+    }
+
+    fun saturationInput(expectedScope: Any, now: Long): HomeSaturationInput? {
+        if (scope != expectedScope) return null
+        val impressions = recent(now)
+        return impressions.takeIf { it.isNotEmpty() }?.let { HomeSaturationInput(now, it) }
     }
 
     fun recentIds(now: Long): Set<String> =

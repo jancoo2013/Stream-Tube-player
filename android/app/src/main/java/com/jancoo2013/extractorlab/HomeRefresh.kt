@@ -15,18 +15,18 @@ internal fun rememberRefreshedIds(history: List<String>, displayed: List<String>
  */
 internal fun LibraryDb.homeRefreshRecommendations(previous: Set<String>, recent: Set<String>,
         now: Long = System.currentTimeMillis(), seed: Long = 0,
-        impressionIds: Set<String> = previous): FeedSnapshot {
-    if (previous.isEmpty() && recent.isEmpty()) return recommendations(now = now, homeSeed = seed)
+        impressionIds: Set<String> = previous, saturationInput: HomeSaturationInput? = null): FeedSnapshot {
+    if (previous.isEmpty() && recent.isEmpty()) return recommendations(now = now, homeSeed = seed, saturationInput = saturationInput)
     val fresh = recommendations(now = now, previousPage = impressionIds, homeSeed = seed,
-        refreshExcludedIds = previous + recent)
+        refreshExcludedIds = previous + recent, saturationInput = saturationInput)
     if (fresh.rows.size >= HOME_REFRESH_PAGE) return fresh
     val different = if ((recent - previous).isEmpty()) fresh else {
         val relaxed = recommendations(now = now, previousPage = impressionIds, homeSeed = seed,
-            refreshExcludedIds = previous)
+            refreshExcludedIds = previous, saturationInput = saturationInput)
         relaxed.copy(rows = mergeRepeatLimitedRows(fresh.rows + relaxed.rows))
     }
     if (different.rows.size >= HOME_REFRESH_PAGE) return different
-    val fallback = recommendations(now = now, previousPage = impressionIds, homeSeed = seed)
+    val fallback = recommendations(now = now, previousPage = impressionIds, homeSeed = seed, saturationInput = saturationInput)
     return fallback.copy(rows = mergeRepeatLimitedRows(different.rows + fallback.rows))
 }
 
