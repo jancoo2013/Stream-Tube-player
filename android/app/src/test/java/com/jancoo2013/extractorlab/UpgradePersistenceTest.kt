@@ -13,7 +13,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class UpgradePersistenceTest {
-    @Test fun upgradeFromSchemaSixAndSevenPreservesSavedPreferencesAndLibrary() {
+    @Test fun upgradeFromSchemaSixSevenAndEightPreservesSavedPreferencesAndLibrary() {
         val context = RuntimeEnvironment.getApplication()
         val settings = mapOf(
             "quality" to "480", "speed" to "1.5", "background" to "false",
@@ -28,7 +28,7 @@ class UpgradePersistenceTest {
         val channel = "UC" + "b".repeat(22)
         val appearance = AppearanceConfig(false,0x123456)
         AppearanceStore(context).save(appearance)
-        for (oldVersion in listOf(6,7)) {
+        for (oldVersion in listOf(6,7,8)) {
             val name = "upgrade-persistence-$oldVersion.db"
             context.deleteDatabase(name)
             val file = context.getDatabasePath(name)
@@ -50,11 +50,19 @@ class UpgradePersistenceTest {
                 db.execSQL("INSERT INTO collections VALUES(?,?,?)",arrayOf<Any>("favorite",video,100L))
                 db.execSQL("INSERT INTO subscriptions(id,name) VALUES(?,?)",arrayOf<Any>(channel,"Channel"))
                 db.execSQL("INSERT INTO rec_import_topics VALUES(?,?,?)",arrayOf<Any>("science",1.0,2.0))
+                if (oldVersion >= 8) {
+                    db.execSQL("INSERT INTO rec_watch_sessions(video_id,visit_key) VALUES(?,?)",
+                        arrayOf<Any>(video,"synthetic-visit"))
+                }
                 db.version = oldVersion
             }
             repeat(2) {
                 LibraryDb(context,name,requireCurrentEngine = true).use { db ->
-                    assertEquals(8,db.readableDatabase.version)
+                    assertEquals(9,db.readableDatabase.version)
+                    assertEquals(0,db.rows("SELECT count(*) FROM rec_import_watch") { it.getInt(0) }.single())
+                    assertEquals(0,db.rows("SELECT count(*) FROM rec_import_watch_key") { it.getInt(0) }.single())
+                    assertEquals(if (oldVersion == 8) 1 else 0,
+                        db.rows("SELECT count(*) FROM rec_watch_sessions WHERE video_id=?",video) { it.getInt(0) }.single())
                     assertEquals(settings,db.rows("SELECT name,value FROM settings") {
                         it.getString(0) to it.getString(1)
                     }.toMap())

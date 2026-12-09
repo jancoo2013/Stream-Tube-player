@@ -14,6 +14,10 @@ import org.robolectric.annotation.Config
 class Rec07FeedDiversityTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
     private val now = 300 * DAY_MS
+    // Fixed, predeclared seeds; no search for favorable samples. REC-10 weights
+    // are probabilities, so coverage and adaptation are multi-sample properties.
+    private val diversitySeeds = 0L until 12L
+    private val adaptationSeeds = 0L until 16L
     // Real classifier topics, not preassigned scheduler buckets.
     private val keywords = linkedMapOf(
         "science" to "physics", "philosophy" to "philosophy",
@@ -68,13 +72,17 @@ class Rec07FeedDiversityTest {
         assertEquals(ids.size, ids.toSet().size)
         assertTrue(ids.none { it in forbidden })
         assertTrue(ids.all { it in expected })
-        val counts = ids.groupingBy { expected.getValue(it) }.eachCount()
-        assertEquals("Missing real topics", keywords.keys, counts.keys)
-        assertTrue(counts.getValue("science") > counts.getValue("design"))
         for (row in snapshot.rows) {
             assertEquals(expected.getValue(row.hit.id()),
                 ManualInterests.diversityTopic(row.score.candidate().item(), preferences, emptySet()))
         }
+    }
+
+    private fun assertCoverage(samples: List<FeedSnapshot>, expected: Map<String, String>, stage: String) {
+        val counts = samples.flatMap { it.rows }.groupingBy { expected.getValue(it.hit.id()) }.eachCount()
+        assertEquals("Missing real topics across $stage", keywords.keys, counts.keys)
+        assertTrue("Strong topic should exceed weak topic across $stage: $counts",
+            counts.getValue("science") > counts.getValue("design"))
     }
 
     @Test fun allThirtyTopicsSurviveActualEngine2FeedAndCatalogReplacement() {
@@ -93,8 +101,10 @@ class Rec07FeedDiversityTest {
                 db.recSetting("manualTopics",saved)
                 val catalog = seed(db,1)
                 val time = now + 1
-                val before = db.recommendations(now=time)
-                val watched = before.rows.first { catalog[it.hit.id()] == "design" }.hit
+                val before = adaptationSeeds.map { db.recommendations(now=time, homeSeed=it) }
+                val watched = before.asSequence().flatMap { it.rows.asSequence() }
+                    .first { catalog[it.hit.id()] == "design" }.hit
+                assertCoverage(before, catalog, "before watch, engine=$engine2")
                 val epoch = db.policy().epoch
                 fun watch(key: String, active: Long, covered: Long, seeks: Int = 0, skips: Int = 0) =
                     ViewingSummary(key,epoch,active,covered,covered,0,seeks,skips,0,false,120_000)
@@ -107,16 +117,20 @@ class Rec07FeedDiversityTest {
                 meter.anchor(0,110_000)
                 meter.sample(2_000,112_000)
                 assertFalse(db.saveViewing(watched,watch("skipped",meter.active,meter.unique,1,1),time))
-                assertEquals(before.rows.map { it.hit.id() }, db.recommendations(now=time).rows.map { it.hit.id() })
+                assertEquals(before.first().rows.map { it.hit.id() },
+                    db.recommendations(now=time, homeSeed=adaptationSeeds.first).rows.map { it.hit.id() })
 
                 db.watched(watched,time)
                 val first = watch("first",120_000,120_000)
                 assertTrue(db.saveViewing(watched,first,time))
-                val after = db.recommendations(now=time)
-                assertTrue("Engine $engine2: ${designCount(before)} → ${designCount(after)}",
-                    designCount(after) > designCount(before))
-                println("REC-07B engine2=$engine2 design ${designCount(before)}/60 -> ${designCount(after)}/60")
-                assertEquals(keywords.keys,after.rows.map { catalog.getValue(it.hit.id()) }.toSet())
+                val after = adaptationSeeds.map { db.recommendations(now=time, homeSeed=it) }
+                val beforeCount = before.sumOf(::designCount)
+                val afterCount = after.sumOf(::designCount)
+                assertTrue("Engine $engine2: $beforeCount → $afterCount across ${after.size} paired seeds",
+                    afterCount > beforeCount)
+                println("REC-07B engine2=$engine2 design $beforeCount/${before.size * 60} -> $afterCount/${after.size * 60}")
+                assertCoverage(after, catalog, "after watch, engine=$engine2")
+                after.forEach { assertDiverse(it, catalog, setOf(watched.id()), engine2) }
                 assertEquals(saved,db.rows("SELECT value FROM settings WHERE name='rec.manualTopics'") {
                     it.getString(0)
                 }.single())
@@ -124,7 +138,7 @@ class Rec07FeedDiversityTest {
                 assertFalse(db.saveViewing(watched,first,time+1))
                 val once = db.learned(time+1,true,recentTopicPolicy=db.policy()).recentTopicEvidence
                 assertEquals(listOf(time),once.map { it.time() })
-                assertTrue(db.saveViewing(watched,first.copy(key="second"),time+1))
+                assertTrue(db.saveViewing(watched,first.copy(key="second", visitKey="second"),time+1))
                 val repeated = db.learned(time+1,true,recentTopicPolicy=db.policy()).recentTopicEvidence
                 val base = mapOf("design" to 5.0)
                 fun effective(signals: List<RecommendationModel.Evidence>, at: Long) =
@@ -172,23 +186,37 @@ class Rec07FeedDiversityTest {
             db.recSetting("manualTopics", ManualInterests.encode(preferences))
             assertEquals(31, db.policy().manualTopics.size)
             val firstCatalog = seed(db, 1)
-            val first = db.recommendations(now=now+1)
-            assertDiverse(first, firstCatalog, emptySet(), engine2)
-            val firstIds = first.rows.map { it.hit.id() }.toSet()
+            val firstSamples = diversitySeeds.map { db.recommendations(now=now+1, homeSeed=it) }
+            firstSamples.forEach { assertDiverse(it, firstCatalog, emptySet(), engine2) }
+            assertCoverage(firstSamples, firstCatalog, "first pages, engine=$engine2")
+            val firstIds = firstSamples.map { sample -> sample.rows.map { it.hit.id() }.toSet() }
 
             // Real selection entry point with consumed IDs excluded, not a reused scheduler.
-            val second = db.recommendations(now=now+1, excludeIds=firstIds,
-                previousPage=firstIds)
-            assertEquals(60, second.rows.size)
-            val secondIds = second.rows.map { it.hit.id() }.toSet()
-            assertEquals(60, secondIds.size)
-            assertTrue(secondIds.none { it in firstIds || it !in firstCatalog })
-            assertEquals(keywords.keys, secondIds.map { firstCatalog.getValue(it) }.toSet())
+            val secondSamples = diversitySeeds.mapIndexed { index, seed ->
+                db.recommendations(now=now+1, excludeIds=firstIds[index],
+                    previousPage=firstIds[index], homeSeed=seed).also {
+                    assertDiverse(it, firstCatalog, firstIds[index], engine2)
+                }
+            }
+            // Strong buckets may have been exhausted by the first page. Weak
+            // buckets have ample stock: they must remain represented across
+            // continuation samples, without forcing an exhausted topic back in.
+            val weakTopics = preferences.filter { it.weight == 5 }.map { it.id }.toSet()
+            val continuationTopics = secondSamples.flatMap { it.rows }
+                .map { firstCatalog.getValue(it.hit.id()) }.toSet()
+            assertEquals("Missing weak topics across second pages, engine=$engine2",
+                weakTopics, continuationTopics.intersect(weakTopics))
+            assertCoverage(firstSamples + secondSamples, firstCatalog, "successive pages, engine=$engine2")
+            val secondIds = secondSamples.map { sample -> sample.rows.map { it.hit.id() }.toSet() }
 
-            // Replace the underlying sources with fresh candidates, then rank a new snapshot.
+            // Replace the underlying sources with fresh candidates, then rank new snapshots.
             val freshCatalog = seed(db, 2)
-            val refreshed = db.recommendations(now=now+2, previousPage=secondIds)
-            assertDiverse(refreshed, freshCatalog, firstIds + secondIds, engine2)
+            val refreshed = diversitySeeds.mapIndexed { index, seed ->
+                db.recommendations(now=now+2, previousPage=secondIds[index], homeSeed=seed).also {
+                    assertDiverse(it, freshCatalog, firstIds[index] + secondIds[index], engine2)
+                }
+            }
+            assertCoverage(refreshed, freshCatalog, "refreshed pages, engine=$engine2")
         }
     }
 }

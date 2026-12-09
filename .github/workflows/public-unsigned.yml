@@ -240,7 +240,7 @@ jobs:
           import xml.etree.ElementTree as ET
           classes = [('Rec07CandidatePaginationTest',6),('HomeFeedPagingTest',4),('RepeatRecommendationsTest',5),('Rec10DiscoveryTest',4),('WeightedTopicDiversityTest',6),
                      ('ImportedWatchIndexTest',3),('Rec06ProductionTest',11),('AudioChoicesTest',4),('TakeoutArchiveTest',11),
-                     ('CandidateCatalogIntegrationTest',2),('CandidateCatalogRetentionTest',3),('AdaptiveDiscoveryTest',4),
+                     ('CandidateCatalogIntegrationTest',2),('CandidateCatalogRetentionTest',3),('Rec07FeedDiversityTest',4),('UpgradePersistenceTest',1),('AdaptiveDiscoveryTest',4),
                      ('AdaptiveDiscoveryIntegrationTest',3),('Rec07DiscoveryComparisonTest',1),('CurrentEngineDefaultTest',3),('VideoThumbnailFallbackTest',6),('HomeRefreshTest',5),('TakeoutSubscriptionImportRegressionTest',6),('TakeoutSubscriptionsTest',4)]
           for variant in ('testDebugUnitTest','testReleaseUnitTest'):
               for cls, count in classes:
