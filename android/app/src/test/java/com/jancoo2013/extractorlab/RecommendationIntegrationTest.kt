@@ -19,7 +19,8 @@ class RecommendationIntegrationTest {
         LabProvider.Hit(n.toString().padStart(11,'0'),topic+" "+('a'+n%26),uploader,null,300,-1,null,uploader,now)
     private fun page(vararg hits: LabProvider.Hit) = LabProvider.SearchResult(hits.toList(),hits.size,hits.size,0,null,null)
     private fun view(key: String, epoch: Long=0) =
-        ViewingSummary(key,epoch,120000,240000,180000,60000,1,1,1,false,300000)
+        ViewingSummary(key,epoch,120000,240000,180000,60000,1,1,1,false,300000,
+            foregroundActive = 120_000, foregroundCovered = 180_000)
 
     @Test fun freshInstallHasNoTopicsAndPublicDiscovery() = runBlocking {
         val library = Library(context, "clean-install.db")
@@ -62,7 +63,7 @@ class RecommendationIntegrationTest {
             db.observe("preview", h, now = now)
             db.watched(h, now)
             db.savePosition(h.id(), 1_500)
-            val opening = view("opening").copy(active = 0, media = 0, covered = 0, background = 0)
+            val opening = view("opening").copy(active = 0, media = 0, covered = 0, background = 0, foregroundActive = 0, foregroundCovered = 0)
             db.saveViewing(h, opening, now)
             db.saveViewing(h, opening.copy(active = 1_500, media = 1_500, covered = 1_500), now)
             // A short row already persisted by the previous version must also be ignored.
@@ -90,7 +91,8 @@ class RecommendationIntegrationTest {
             val h = hit(85)
             val related = hit(86, "орбита наблюдения", null)
             db.writeCache("public:overview", listOf(related), now)
-            db.saveViewing(h, view("first").copy(active = 15_000, media = 15_000, covered = 15_000, background = 0), now)
+            db.saveViewing(h, view("first").copy(active = 100_000, media = 100_000, covered = 100_000,
+                background = 0, foregroundActive = 100_000, foregroundCovered = 100_000), now)
             val first = db.learned(now, true)
             assertEquals(1, first.count)
             val small = first.profile.affinity("t:орбита")
@@ -117,14 +119,14 @@ class RecommendationIntegrationTest {
             db.saveViewing(h, summary, now)
             val original = db.learned(later, true)
             db.saveViewing(h, summary, later)
-            db.saveViewing(h, summary.copy(active = 15_000, media = 15_000, covered = 15_000), later)
+            db.saveViewing(h, summary.copy(foregroundActive = 15_000, foregroundCovered = 15_000), later)
             db.saveViewing(h, summary.copy(duration = 180_000), later)
             val replayed = db.learned(later, true)
             assertEquals(1, replayed.count)
             assertEquals(original.profile.recent, replayed.profile.recent)
             assertEquals(original.profile.longTerm, replayed.profile.longTerm)
             assertEquals(listOf(now), db.rows("SELECT stamp FROM rec_evidence WHERE key='session'") { it.getLong(0) })
-            db.saveViewing(h, summary.copy(active = 140_000, media = 260_000, covered = 200_000), later)
+            db.saveViewing(h, summary.copy(media = 260_000, foregroundActive = 140_000, foregroundCovered = 200_000), later)
             assertEquals(listOf(later), db.rows("SELECT stamp FROM rec_evidence WHERE key='session'") { it.getLong(0) })
             assertEquals(1, db.learned(later, true).count)
             assertTrue(db.learned(later, true).profile.affinity("t:орбита") > original.profile.affinity("t:орбита"))
@@ -136,20 +138,21 @@ class RecommendationIntegrationTest {
         meter.anchor(0, 0)
         meter.running = true
         meter.sample(20_000, 20_000)
-        meter.anchor(20_000, 220_000)
+        meter.anchor(20_000, 120_000)
         meter.seeks++
-        meter.sample(40_000, 240_000)
-        meter.anchor(40_000, 280_000)
+        meter.sample(40_000, 140_000)
+        meter.anchor(40_000, 230_000)
         meter.skips++
-        meter.sample(60_000, 300_000)
+        meter.sample(110_000, 300_000)
         meter.ended = true
         LibraryDb(context, "measured-coverage.db").use { db ->
             db.saveViewing(hit(88), ViewingSummary("transport", 0, meter.active, meter.media, meter.unique,
-                meter.background, meter.seeks, meter.skips, meter.pauses, meter.ended, 300_000), now)
+                meter.background, meter.seeks, meter.skips, meter.pauses, meter.ended, 300_000,
+                foregroundActive = meter.foregroundActive, foregroundCovered = meter.foregroundUnique), now)
             val sample = db.rows("SELECT active,media,covered,seeks,skips,ended FROM rec_evidence WHERE key='transport'") { c ->
                 (0..5).map { c.getLong(it) }
             }.single()
-            assertEquals(listOf(60_000L, 60_000L, 60_000L, 1L, 1L, 1L), sample)
+            assertEquals(listOf(110_000L, 110_000L, 110_000L, 1L, 1L, 1L), sample)
         }
     }
 

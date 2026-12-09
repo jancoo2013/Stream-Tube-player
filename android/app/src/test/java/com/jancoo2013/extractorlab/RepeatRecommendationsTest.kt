@@ -18,8 +18,8 @@ class RepeatRecommendationsTest {
             "Guide ${code}topic ${code}detail ${code}record", "Channel", null, 300, -1,
             null, "UC" + "a".repeat(22), now)
     }
-    private fun view(key: String, epoch: Long, visit: String = key) =
-        ViewingSummary(key,epoch,30_000,30_000,30_000,0,0,0,0,false,300_000,visit)
+    private fun view(key: String, epoch: Long, visit: String = key, coverage: Long = 100_000) =
+        ViewingSummary(key,epoch,coverage,coverage,coverage,0,0,0,0,false,300_000,visit,coverage,coverage)
 
     @Test fun distinctVisitsPersistAndHistoryDeletionCascades() {
         val context = RuntimeEnvironment.getApplication()
@@ -28,7 +28,7 @@ class RepeatRecommendationsTest {
         LibraryDb(context,name).use { db ->
             val p = db.policy()
             db.watched(h,now)
-            db.saveViewing(h,view("short",p.epoch).copy(active=1_000,media=1_000,covered=1_000),now)
+            db.saveViewing(h,view("short", p.epoch, coverage = 1_000),now)
             assertTrue(db.confirmedWatchCounts().isEmpty())
             db.saveViewing(h,view("first",p.epoch,"visit-a"),now)
             db.saveViewing(h,view("first",p.epoch,"visit-a"),now+1)
@@ -46,6 +46,40 @@ class RepeatRecommendationsTest {
             assertTrue(db.confirmedWatchCounts().isEmpty())
             db.saveViewing(h,view("late",db.policy().epoch),now+5)
             assertTrue(db.confirmedWatchCounts().isEmpty())
+        }
+    }
+
+    @Test fun upgradePreservesLegacyDataButRequiresTwoNewMeaningfulVisits() {
+        val context = RuntimeEnvironment.getApplication()
+        val name = "repeat-calibration-upgrade.db"
+        context.deleteDatabase(name)
+        val h = hit(1)
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(context.getDatabasePath(name), null).use { old ->
+            LibraryDb(context, name).use { helper -> helper.onUpgrade(old, 0, 9) }
+            old.version = 9
+            old.execSQL("INSERT INTO videos(id,title) VALUES(?,?)", arrayOf(h.id(), h.title()))
+            old.execSQL("INSERT INTO history VALUES(?,?)", arrayOf(h.id(), now))
+            old.execSQL("INSERT INTO settings VALUES('rec.languages','en')")
+            old.execSQL("INSERT INTO rec_watch_sessions VALUES(?, 'old-a'), (?, 'old-b')", arrayOf(h.id(), h.id()))
+            old.execSQL("""INSERT INTO rec_evidence(key,kind,video_id,stamp,active,covered,duration,ended)
+                VALUES('old-a','watch',?,?,150000,150000,300000,1)""", arrayOf(h.id(), now))
+        }
+        LibraryDb(context, name).use { db ->
+            assertEquals(listOf(h.id()), db.shelf(Shelf.HISTORY).map { it.id() })
+            assertEquals(listOf("en"), db.policy().languages)
+            assertEquals(setOf(h.id()), db.legacyWatchedIds())
+            assertTrue(db.confirmedWatchCounts().isEmpty())
+            assertTrue(db.learned(now, true).profile.recent.isEmpty())
+            val epoch = db.policy().epoch
+            repeat(6) { assertFalse(db.saveViewing(h, view("weak-$it", epoch, coverage = 20_000), now)) }
+            assertTrue(db.confirmedWatchCounts().isEmpty())
+            assertTrue(db.saveViewing(h, view("first", epoch, "first-visit"), now))
+            assertFalse(db.saveViewing(h, view("checkpoint", epoch, "first-visit"), now + 1))
+            assertEquals(1, db.confirmedWatchCounts()[h.id()])
+            assertEquals(1, db.learned(now + 1, true).count)
+            assertTrue(db.saveViewing(h, view("second", epoch, "second-visit"), now + 2))
+            assertEquals(2, db.confirmedWatchCounts()[h.id()])
+            assertEquals(4, db.rows("SELECT visit_key FROM rec_watch_sessions") { it.getString(0) }.size)
         }
     }
 
@@ -141,7 +175,7 @@ class RepeatRecommendationsTest {
                     db.saveViewing(h,view(h.id()+"a",epoch),now)
                     db.saveViewing(h,view(h.id()+"b",epoch),now+1)
                 }
-                db.saveViewing(accidental,view("accidental",epoch).copy(active=1_000,media=1_000,covered=1_000),now)
+                db.saveViewing(accidental,view("accidental", epoch, coverage = 1_000),now)
                 db.writeCache("public:overview",fresh.take(15) + single + repeats,now)
                 db.writeCache("public:second",fresh.drop(15) + accidental,now)
                 // Fixtures must satisfy the real language gate in both engines.

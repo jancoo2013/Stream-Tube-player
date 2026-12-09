@@ -10,9 +10,6 @@ internal object RecentTopicPreferences {
     const val WINDOW_MS = 2 * Model.DAY
     private const val MAX_BOOST = 20.0
 
-    fun meaningful(active: Long, covered: Long): Boolean =
-        Model.isMeaningfulWatch(active, covered) && covered >= 5_000
-
     fun effective(base: Map<String, Double>, manual: List<ManualTopic>,
                   evidence: List<Model.Evidence>, now: Long,
                   eligible: (Model.Item) -> Boolean): Map<String, Double> {
@@ -47,7 +44,8 @@ internal object RecentTopicPreferences {
 
 /** The same derived topic preferences drive discovery and final home ranking. */
 internal fun effectiveDiscoveryWeights(data: Learned, policy: LearningPolicy, now: Long,
-                                      blocked: Set<String>, dismissed: Set<String>): Map<String, Double> {
+                                      blocked: Set<String>, dismissed: Set<String>,
+                                      session: List<Model.Evidence> = emptyList()): Map<String, Double> {
     if (!policy.personal || ManualInterests.exclusiveTopic(policy.manualTopics) != null) return emptyMap()
     val eligible = data.imported.withoutManualOverrides(policy.manualTopics).eligibleTopics(policy)
     val imported = data.imported.topics.filterKeys { it in eligible }.mapValues { it.value.relevance }
@@ -55,7 +53,7 @@ internal fun effectiveDiscoveryWeights(data: Learned, policy: LearningPolicy, no
     val maxImported = imported.values.maxOrNull() ?: 1.0
     val baseline = imported.mapValues { 95.0 * (it.value / maxImported) } +
         policy.manualTopics.filter { it.weight in 1..99 }.associate { it.id to it.weight.toDouble() }
-    return RecentTopicPreferences.effective(baseline, policy.manualTopics, data.recentTopicEvidence, now) { item ->
+    return RecentTopicPreferences.effective(baseline, policy.manualTopics, data.recentTopicEvidence + session, now) { item ->
         item.id() !in dismissed && item.channel() !in blocked &&
             (!policy.engine2Active() || blocked.isEmpty() || item.channel().isNotBlank())
     }

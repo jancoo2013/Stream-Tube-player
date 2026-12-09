@@ -402,7 +402,7 @@ class YoutubePlaybackService : MediaSessionService() {
     private var repeatVisitKey = java.util.UUID.randomUUID().toString()
     private var meterEpoch = -1L
     private var lastFlush = 0L
-    private var publishedMeaningfulViewing = false
+    private var publishedViewingLevel = RecommendationModel.ViewingLevel.NEUTRAL
     private var sponsorDestination: Long? = null
     private fun clock() = android.os.SystemClock.elapsedRealtime()
     private fun sampleViewing() {
@@ -415,7 +415,7 @@ class YoutubePlaybackService : MediaSessionService() {
             meterEpoch = p.epoch
             sessionKey = java.util.UUID.randomUUID().toString()
             lastFlush = 0
-            publishedMeaningfulViewing = false
+            publishedViewingLevel = RecommendationModel.ViewingLevel.NEUTRAL
             meter = ViewingMeter().also { it.anchor(clock(),player.currentPosition) }
         }
         meter?.apply {
@@ -429,13 +429,14 @@ class YoutubePlaybackService : MediaSessionService() {
         val m = meter ?: return
         sampleViewing()
         val time = clock()
-        val meaningful = RecentTopicPreferences.meaningful(m.active,m.unique)
-        if (!force && lastFlush != 0L && time-lastFlush < 30_000 &&
-            (publishedMeaningfulViewing || !meaningful)) return
-        publishedMeaningfulViewing = publishedMeaningfulViewing || meaningful
-        lastFlush = time
+        val duration = player.duration
         val summary = ViewingSummary(sessionKey,meterEpoch,m.active,m.media,m.unique,m.background,
-            m.seeks,m.skips,m.pauses,m.ended,player.duration.takeIf { it > 0 } ?: (hit.duration()*1000), repeatVisitKey)
+            m.seeks,m.skips,m.pauses,m.ended,duration,repeatVisitKey,m.foregroundActive,m.foregroundUnique)
+        val level = summary.viewingSignal().level()
+        if (level == RecommendationModel.ViewingLevel.NEUTRAL) return
+        if (!force && lastFlush != 0L && time - lastFlush < 30_000 && level <= publishedViewingLevel) return
+        publishedViewingLevel = maxOf(publishedViewingLevel, level)
+        lastFlush = time
         val now = System.currentTimeMillis()
         library.recordViewing(hit,summary,now)
     }

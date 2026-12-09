@@ -13,6 +13,7 @@ internal data class RankingSignals(
     val engagement: Double? = null, val imported: Double? = null,
     val novelChannel: Boolean = false, val novelVideo: Boolean = false,
     val exposures: Int = 0,
+    val session: Double = 0.0,
 )
 
 internal data class RankingCandidate(
@@ -66,6 +67,7 @@ internal class RankingPolicySnapshot(
 internal data class RankingSettings(
     val personal: Boolean, val exploration: Double, val meaningfulSubjects: Int,
     val limit: Int = 60,
+    val sessionEnabled: Boolean = personal,
 )
 
 internal data class RankingVariant(
@@ -129,6 +131,7 @@ internal object AdaptiveRanking {
             val engagement = maxOf(unit(part("channel") / 0.14), unit(s.engagement))
             val contributions = linkedMapOf(
                 "interest" to if (settings.personal) 0.52 * interest else 0.0,
+                "session" to if (settings.sessionEnabled) s.session.coerceIn(0.0, 0.38) else 0.0,
                 "engagement" to if (settings.personal) 0.13 * engagement * (1.0 - interest) else 0.0,
                 "subscription" to if (settings.personal && c.candidate.subscription()) 0.10 else 0.0,
                 "freshness" to 0.09 * unit(part("fresh") / 0.075),
@@ -231,14 +234,10 @@ internal object RankingAdaptation {
             RankingFeedbackKind.REJECTION -> 0.0
             RankingFeedbackKind.FAVORITE, RankingFeedbackKind.WATCH_LATER -> 0.85
             RankingFeedbackKind.WATCH -> {
-                if (event.activeMs < 5000 || event.coveredMs < 1000) return null
-                val covered = min(event.coveredMs, event.activeMs)
-                val duration = event.durationMs
-                val fraction = if (duration > 0) (covered.toDouble() / duration).coerceIn(0.0, 1.0) else 0.0
-                val amount = 1.0 - exp(-covered / 120000.0)
-                (0.55 * amount + 0.35 * fraction +
-                    (if (event.repeat) 0.08 else 0.0) +
-                    (if (event.naturalCompletion && fraction >= 0.8) 0.04 else 0.0)).coerceIn(0.0, 1.0)
+                val strength = RecommendationModel.watchStrength(event.activeMs, event.coveredMs,
+                    event.durationMs, event.repeat)
+                if (strength == 0.0) return null
+                return old + 0.12 * (strength / 1.20) * (1.0 - old)
             }
         }
         return (old + 0.12 * (target - old)).coerceIn(0.0, 1.0)

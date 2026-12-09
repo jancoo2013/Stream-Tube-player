@@ -182,5 +182,55 @@ class SchemaTest(unittest.TestCase):
         db.close()
 
 
+    def test_viewing_calibration_upgrade_preserves_history_and_imported_privacy_index(self):
+        migrations = sorted(SCHEMA.glob("*.sql"))
+        for version in (6, 7, 8, 9):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "calibration.db"
+                db = sqlite3.connect(path)
+                db.execute("PRAGMA foreign_keys=ON")
+                for migration in migrations[:version]:
+                    db.executescript(migration.read_text())
+                video = "a" * 11
+                fingerprint = "c" * 32
+                envelope = bytes(range(60))
+                db.execute("INSERT INTO videos(id,title) VALUES(?,?)", (video, "Original"))
+                db.execute("INSERT INTO history VALUES(?,?)", (video, 100))
+                db.execute("INSERT INTO positions VALUES(?,?)", (video, 1200))
+                db.execute("INSERT INTO settings VALUES('rec.languages','ru,en')")
+                db.execute("INSERT INTO rec_import_topics VALUES('science',1,2)")
+                for key in ("legacy-first", "legacy-second"):
+                    db.execute("""INSERT INTO rec_evidence(key,kind,video_id,stamp,active,covered,duration)
+                                  VALUES(?,'watch',?,100,150000,150000,300000)""", (key, video))
+                    if version >= 8:
+                        db.execute("INSERT INTO rec_watch_sessions VALUES(?,?)", (video, key))
+                if version >= 9:
+                    db.execute("INSERT INTO rec_import_watch VALUES(?)", (fingerprint,))
+                    db.execute("INSERT INTO rec_import_watch_key VALUES(1,?)", (envelope,))
+                for migration in migrations[version:]:
+                    db.executescript(migration.read_text())
+                db.close()
+                db = sqlite3.connect(path)
+                db.execute("PRAGMA foreign_keys=ON")
+                self.assertEqual(db.execute("SELECT * FROM history").fetchall(), [(video, 100)])
+                self.assertEqual(db.execute("SELECT * FROM positions").fetchall(), [(video, 1200)])
+                self.assertEqual(db.execute("SELECT * FROM settings").fetchall(), [("rec.languages", "ru,en")])
+                self.assertEqual(db.execute("SELECT topic FROM rec_import_topics").fetchall(), [("science",)])
+                self.assertEqual(db.execute("SELECT * FROM rec_import_watch").fetchall(),
+                                 [(fingerprint,)] if version >= 9 else [])
+                self.assertEqual(db.execute("SELECT * FROM rec_import_watch_key").fetchall(),
+                                 [(1, envelope)] if version >= 9 else [])
+                self.assertEqual(db.execute("SELECT viewing_calibrated,covered FROM rec_evidence").fetchall(),
+                                 [(0, 150000), (0, 150000)])
+                confirmed = "SELECT COUNT(*) FROM rec_watch_sessions WHERE viewing_calibrated=1"
+                self.assertEqual(db.execute(confirmed).fetchone(), (0,))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM rec_watch_sessions").fetchone(), (2,))
+                for key in ("calibrated-first", "calibrated-first", "calibrated-second"):
+                    db.execute("INSERT OR IGNORE INTO rec_watch_sessions VALUES(?,?,1)", (video, key))
+                self.assertEqual(db.execute(confirmed).fetchone(), (2,))
+                self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+                db.close()
+
+
 if __name__ == "__main__":
     unittest.main()

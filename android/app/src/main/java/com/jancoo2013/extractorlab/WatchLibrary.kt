@@ -42,6 +42,7 @@ internal fun LibraryDb.toggle(shelf: Shelf, hit: LabProvider.Hit, now: Long = Sy
 
 internal fun LibraryDb.remove(shelf: Shelf, id: String) {
     if (shelf == Shelf.HISTORY) {
+        sessionPreferences.removeVideo(id)
         execute("DELETE FROM history WHERE video_id=?", id)
         execute("DELETE FROM positions WHERE video_id=?", id)
     } else {
@@ -52,6 +53,7 @@ internal fun LibraryDb.remove(shelf: Shelf, id: String) {
 }
 
 internal fun LibraryDb.clearHistory() {
+    sessionPreferences.clear()
     execute("DELETE FROM history")
     execute("DELETE FROM positions")
     pruneUnusedVideos()

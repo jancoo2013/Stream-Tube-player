@@ -148,15 +148,36 @@ final class RecommendationModel {
     static double decay(long now, long time, double halfLife) {
         return Math.exp(-Math.log(2) * Math.max(0., (double) now - time) / (DAY * halfLife));
     }
-    static boolean isMeaningfulWatch(long active, long unique) {
-        return active >= 5_000 && unique > 0;
+    enum ViewingLevel {
+        NEUTRAL, WEAK, MODERATE, STRONG, VERY_STRONG;
+
+        boolean meaningful() { return ordinal() >= MODERATE.ordinal(); }
     }
+
+    record ViewingSignal(ViewingLevel level, double strength) {}
+
+    static ViewingSignal viewingSignal(long active, long unique, long duration) {
+        if (duration < 5_000) return new ViewingSignal(ViewingLevel.NEUTRAL, 0.);
+        boolean shortVideo = duration <= 60_000;
+        long minimumCoverage = shortVideo ? Math.max(5_000, Math.min(8_000, duration / 4))
+            : Math.max(10_000, Math.min(20_000, duration / 50));
+        // Active wall time independently guards against incidental high-speed playback.
+        if (active < (shortVideo ? 5_000 : 10_000) || unique < minimumCoverage)
+            return new ViewingSignal(ViewingLevel.NEUTRAL, 0.);
+
+        double coverage = (double) Math.min(unique, duration) / duration;
+        if (coverage < 1. / 3.)
+            return new ViewingSignal(ViewingLevel.WEAK, .03 + .09 * coverage);
+        ViewingLevel level = coverage < .50 ? ViewingLevel.MODERATE
+            : coverage < .80 ? ViewingLevel.STRONG : ViewingLevel.VERY_STRONG;
+        // Experimental reinforcement curve, continuous across meaningful levels.
+        double strength = .36 + .84 * ((coverage - 1. / 3.) / (2. / 3.));
+        return new ViewingSignal(level, strength);
+    }
+
     static double watchStrength(long active, long unique, long duration, boolean repeat) {
-        if (!isMeaningfulWatch(active, unique)) return 0.;
-        double amount = 1 - Math.exp(-active / 150_000.);
-        double completion = duration > 0 ? Math.min(1., (double) unique / duration) : 0.;
-        double meaningful = Math.min(1., active / 20_000.);
-        return .06 + 1.3 * amount + meaningful * (2.3 * completion * completion + (repeat ? 1. : 0.));
+        var signal = viewingSignal(active, unique, duration);
+        return signal.level().meaningful() ? signal.strength() * (repeat ? .60 : 1.) : 0.;
     }
 
     static final class Profile {
@@ -276,6 +297,15 @@ final class RecommendationModel {
             Set<String> dismissed, Set<String> blocked, long now, double explore, int limit,
             Map<String,Double> languagePriority, Map<String,Integer> languageRanks, Map<String,Double> manualPriority,
             Map<String,String> topicByVideo, TopicSchedule topicSchedule, Set<String> repeatIds, HomeRankContext home) {
+        return select(pool, p, context, personal, dismissed, blocked, now, explore, limit, languagePriority,
+                languageRanks, manualPriority, topicByVideo, topicSchedule, repeatIds, home, Map.of());
+    }
+
+    static Selection select(List<Candidate> pool, Profile p, Item context, boolean personal,
+            Set<String> dismissed, Set<String> blocked, long now, double explore, int limit,
+            Map<String,Double> languagePriority, Map<String,Integer> languageRanks, Map<String,Double> manualPriority,
+            Map<String,String> topicByVideo, TopicSchedule topicSchedule, Set<String> repeatIds, HomeRankContext home,
+            Map<String,Double> sessionBonuses) {
         List<Score> remaining = new ArrayList<>();
         Set<String> ids = new HashSet<>();
         int excluded = 0, duplicates = 0;
@@ -286,11 +316,15 @@ final class RecommendationModel {
             Score base = score(c,p,context,personal,now);
             double bonus = Math.max(0., Math.min(.24, languagePriority.getOrDefault(v.id,0.)));
             double manual = personal ? Math.max(-1.6, Math.min(1.6, manualPriority.getOrDefault(v.id,0.))) : 0.;
-            if (bonus > 0. || manual != 0.) {
+            // Home supplies this map only when session personalization is enabled.
+            double session = sessionBonuses.getOrDefault(v.id, 0.);
+            if (bonus > 0. || manual != 0. || session > 0.) {
                 Map<String,Double> parts = new LinkedHashMap<>(base.parts);
                 if(bonus>0.) parts.put("languagePriority",bonus);
                 if(manual!=0.) parts.put("manualPriority",manual);
-                remaining.add(new Score(c,parts,base.total+bonus+manual,manual>.055 ? "manual" : base.reason));
+                if (session > 0.) parts.put("session", session);
+                remaining.add(new Score(c, parts, base.total + bonus + manual + session,
+                        manual > .055 ? "manual" : session > .055 ? "session" : base.reason));
             } else remaining.add(base);
         }
         remaining.sort(Comparator.comparing(s -> s.candidate.item.id));

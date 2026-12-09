@@ -107,7 +107,8 @@ class Rec07FeedDiversityTest {
                 assertCoverage(before, catalog, "before watch, engine=$engine2")
                 val epoch = db.policy().epoch
                 fun watch(key: String, active: Long, covered: Long, seeks: Int = 0, skips: Int = 0) =
-                    ViewingSummary(key,epoch,active,covered,covered,0,seeks,skips,0,false,120_000)
+                    ViewingSummary(key,epoch,active,covered,covered,0,seeks,skips,0,false,120_000,
+                        foregroundActive = active, foregroundCovered = covered)
                 fun designCount(feed: FeedSnapshot) = feed.rows.count { catalog[it.hit.id()] == "design" }
                 val meter = ViewingMeter()
                 meter.running = true

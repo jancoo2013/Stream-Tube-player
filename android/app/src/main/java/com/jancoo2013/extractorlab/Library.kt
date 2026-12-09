@@ -42,7 +42,7 @@ internal class LibraryDb(private val context: Context, name: String = "videoplay
                          internal val requireCurrentEngine: Boolean = false,
                          internal val importedWatchKeyCipher: ImportedWatchKeyCipher = AndroidImportedWatchKeyCipher) :
     SQLiteOpenHelper(context, name, null, SCHEMA_VERSION) {
-    private companion object { const val SCHEMA_VERSION = 9 }
+    private companion object { const val SCHEMA_VERSION = 10 }
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
         // Erase deleted SQLite records from reusable pages.
@@ -98,6 +98,7 @@ internal class LibraryDb(private val context: Context, name: String = "videoplay
         AND NOT EXISTS (SELECT 1 FROM rec_cache WHERE video_id=videos.id)
         AND NOT EXISTS (SELECT 1 FROM rec_evidence WHERE video_id=videos.id)""")
     }
+    val sessionPreferences = SessionPreferences()
     private var takeoutCache: Pair<Long, ImportedSignals>? = null
     private var watchIndexCache: Pair<Long, ImportedWatchState>? = null
 
@@ -135,6 +136,11 @@ internal class Library(context: Context, name: String = "videoplayer-local.db",
     val homeInvalidation = homeInvalidations.asStateFlow()
     private val viewingChanges = MutableStateFlow(0L)
     val viewingRevision = viewingChanges.asStateFlow()
+    private val sessionChanges = MutableStateFlow(0L)
+    val sessionRevision = sessionChanges.asStateFlow()
+    private val sessionVisits = MutableStateFlow(0L)
+    val sessionVisitRevision = sessionVisits.asStateFlow()
+    var lastSessionDiscoveryAt: Long? = null // Guarded by recommendationRefresh.
     private val prefs = MutableStateFlow<Preferences?>(null)
     val preferences = prefs.asStateFlow()
     private val policyState = MutableStateFlow<LearningPolicy?>(null)
@@ -163,6 +169,16 @@ internal class Library(context: Context, name: String = "videoplayer-local.db",
     }
     fun recordViewing(hit: LabProvider.Hit, summary: ViewingSummary, now: Long) = executor.execute {
         val changed = db.transaction { db.saveViewing(hit,summary,now) }
+        if (summary.viewingSignal().level() != RecommendationModel.ViewingLevel.NEUTRAL) {
+            val policy = db.policy()
+            if (policy.personal && policy.learning && policy.epoch == summary.epoch &&
+                db.rows("SELECT 1 FROM history WHERE video_id=?", hit.id()) { true }.isNotEmpty()) {
+                db.sessionPreferences.record(hit, summary, now)?.let { first ->
+                    sessionChanges.value++
+                    if (first) sessionVisits.value++
+                }
+            }
+        }
         if (changed) viewingChanges.value++
     }
 

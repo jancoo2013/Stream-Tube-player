@@ -25,6 +25,7 @@ internal class Rec06Replay(private val scope: LearningPolicy, private val now: L
     private val observedLanguages = HashMap<String, String?>()
     private val observedChannels = LinkedHashSet<String>()
     private val subjects = LinkedHashSet<String>()
+    private val watchedSubjects = hashSetOf<String>()
     private val seedIds = LinkedHashSet<String>()
     private val engagement = HashMap<String,Double>()
     private var interests: List<DiscoveredInterest> = emptyList()
@@ -44,6 +45,8 @@ internal class Rec06Replay(private val scope: LearningPolicy, private val now: L
     fun record(o: LocalInterestObservation, channelId: String?, language: String?, ended: Boolean = false,
                recommendationLanguage: String? = language) {
         if (o.occurredAtMs !in 0..now || o.subjectKey.length > 192) return
+        if (o.kind == LocalInterestObservation.Kind.WATCH &&
+            !Model.viewingSignal(o.activeWatchMs, o.uniqueCoveredMs, o.durationMs).level().meaningful()) return
         if (o.kind == LocalInterestObservation.Kind.SUBSCRIBE) {
             if (o.subjectKey in blocked || o.subjectKey.isBlank()) return
             if (local.record(o)) graph.recordSubscription(o)
@@ -69,7 +72,7 @@ internal class Rec06Replay(private val scope: LearningPolicy, private val now: L
             observedChannels += channelId
             val feedback = when(o.kind) {
                 LocalInterestObservation.Kind.WATCH -> RankingFeedback(RankingFeedbackKind.WATCH,
-                    o.activeWatchMs, o.uniqueCoveredMs, o.durationMs, o.subjectKey in subjects, ended)
+                    o.activeWatchMs, o.uniqueCoveredMs, o.durationMs, !watchedSubjects.add(o.subjectKey), ended)
                 LocalInterestObservation.Kind.FAVORITE -> RankingFeedback(RankingFeedbackKind.FAVORITE)
                 LocalInterestObservation.Kind.WATCH_LATER -> RankingFeedback(RankingFeedbackKind.WATCH_LATER)
                 else -> null
@@ -104,7 +107,8 @@ internal class Rec06Replay(private val scope: LearningPolicy, private val now: L
     fun rank(input: List<Rec06PublicItem>, profile: Model.Profile, personalized: Boolean, limit: Int,
              previousPage: Set<String> = emptySet(), topicByVideo: Map<String, String> = emptyMap(),
              topicSchedule: Model.TopicSchedule = Model.TopicSchedule(emptyMap(), 0),
-             repeatIds: Set<String> = emptySet(), home: Model.HomeRankContext? = null): Model.Selection {
+             repeatIds: Set<String> = emptySet(), home: Model.HomeRankContext? = null,
+             sessionBonuses: Map<String, Double> = emptyMap()): Model.Selection {
         val eligible = input.filter(::admits)
         val queues = eligible.groupBy { it.family to topicByVideo[it.candidate.item().id()] }.values.map { group ->
             // Sample the bounded ranking pool across channels within each source/topic.
@@ -167,13 +171,14 @@ internal class Rec06Replay(private val scope: LearningPolicy, private val now: L
                 emerging = matches.filter { it.first.stage == DiscoveredInterest.Stage.EMERGING }.maxOfOrNull { it.first.relevance * it.second },
                 semantic = strongest?.second, graph = graphScores[item.id()], engagement = engagement[item.channel()],
                 novelChannel = item.channel().isNotBlank() && item.channel() !in observedChannels,
-                novelVideo = !row.candidate.seen(), exposures = if (item.id() in previousPage) 1 else 0),
+                novelVideo = !row.candidate.seen(), exposures = if (item.id() in previousPage) 1 else 0,
+                session = sessionBonuses[item.id()] ?: 0.0),
                 topic = strongest?.first?.parentId ?: strongest?.first?.id,
                 subtopic = strongest?.first?.id, sourceFamily = row.family)
         }
         val rankingPreferences = if (home != null && topicSchedule.active()) emptyList() else preferences
         val policy = RankingPolicySnapshot(scope.epoch, 0, scope.languages, rankingPreferences, blocked, hidden, facts)
-        val batch = AdaptiveRanking.rank(candidates, profile, policy, RankingSettings(personalized, scope.exploration, subjects.size, limit), now, topicByVideo = topicByVideo, topicSchedule = topicSchedule, repeatIds = repeatIds, home = home)
+        val batch = AdaptiveRanking.rank(candidates, profile, policy, RankingSettings(personalized, scope.exploration, subjects.size, limit, scope.personal && scope.learning), now, topicByVideo = topicByVideo, topicSchedule = topicSchedule, repeatIds = repeatIds, home = home)
         val emitted = AdaptiveRanking.emit(batch, policy, now)
         val scores = emitted.map { row ->
             val reason = row.contributions.filterValues { it >= .055 }.maxByOrNull { it.value }?.key.orEmpty()
@@ -189,13 +194,13 @@ internal class Rec06Replay(private val scope: LearningPolicy, private val now: L
 // explicit completion marker today. Legacy local aggregate remains available to ranking.
 internal fun LibraryDb.rec06Replay(p: LearningPolicy, now: Long, blocked: Set<String>, hidden: Set<String>): Rec06Replay {
     val result = Rec06Replay(p, now, blocked, hidden)
-    if (!p.engine2Active()) return result
+    if (!p.engine2Active() || !p.personal) return result
     val subscriptions = subscriptions().associateBy { it.id }
     rows("""SELECT e.kind,e.video_id,e.term,e.stamp,e.active,e.covered,e.duration,
         v.title,v.channel_id,v.rec_text,v.rec_language,v.channel_name,e.ended
         FROM rec_evidence e LEFT JOIN videos v ON v.id=e.video_id
         WHERE e.stamp>=? AND e.stamp<=? AND (
-          (e.kind='watch' AND e.ended=1 AND EXISTS (SELECT 1 FROM history h WHERE h.video_id=e.video_id)) OR
+          (e.kind='watch' AND e.viewing_calibrated=1 AND e.ended=1 AND EXISTS (SELECT 1 FROM history h WHERE h.video_id=e.video_id)) OR
           (e.kind IN ('favorite','later') AND EXISTS (SELECT 1 FROM collections c WHERE c.kind=e.kind AND c.video_id=e.video_id)) OR
           e.kind IN ('sub','query'))
         ORDER BY e.stamp,e.key LIMIT 768""", (now-240*DAY_MS).toString(), now.toString()) { c ->
@@ -214,7 +219,7 @@ internal fun LibraryDb.rec06Replay(p: LearningPolicy, now: Long, blocked: Set<St
         val observation = LocalInterestObservation(type,c.getLong(3),subject,c.getString(7).orEmpty(),
             c.getString(9).orEmpty(),if (type == LocalInterestObservation.Kind.SUBSCRIBE) subscriptions[term]?.name.orEmpty()
             else c.getString(11).orEmpty(),if (type == LocalInterestObservation.Kind.SEARCH) term else "",
-            c.getLong(4),c.getLong(5).coerceIn(0,c.getLong(4).coerceAtLeast(0)),c.getLong(6))
+            c.getLong(4),c.getLong(5),c.getLong(6))
         result.record(observation,c.getString(8),ContentLanguages.recommendationTitle(observation.title),c.getInt(12)==1,
             AudioChoices.recommendationLanguage(observation.title, c.getString(10), p))
     }

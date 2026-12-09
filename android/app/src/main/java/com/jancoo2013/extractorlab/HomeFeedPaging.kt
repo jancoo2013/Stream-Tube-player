@@ -49,31 +49,127 @@ internal data class HomeFeedCapture(
     val invalidation: Long,
     val viewing: Long,
     val refresh: Int,
-    val seenIds: Set<String>
+    val seenIds: Set<String>,
+    val sessionRevision: Long = 0,
+    val sessionRecheckAt: Long? = null
 ) {
+    fun needsSessionRerank(revision: Long, now: Long = System.currentTimeMillis()): Boolean =
+        sessionRevision != revision || (sessionRecheckAt != null && now >= sessionRecheckAt)
+
     fun current(library: Library): Boolean =
         policy == library.recPolicy.value && revision == library.revision.value &&
-            invalidation == library.homeInvalidation.value && viewing == library.viewingRevision.value
+            invalidation == library.homeInvalidation.value && viewing == library.viewingRevision.value &&
+            sessionRevision == library.sessionRevision.value
 }
 
 internal class HomeFeedSession {
     var capture by mutableStateOf<HomeFeedCapture?>(null)
+    val exposed = mutableSetOf<String>()
+    val discovery = HomeSessionDiscovery()
+
+    fun publish(expected: HomeFeedCapture?, result: HomeFeedCapture, refresh: Int, current: Boolean): Boolean {
+        if (capture !== expected || result.refresh != refresh || !current) return false
+        capture = result
+        return true
+    }
+}
+
+private fun HomeFeedCapture.exposedPrefix(exposed: Set<String>): Int =
+    feed.rows.indexOfLast { it.hit.id() in exposed } + 1
+
+/** Preserve the furthest card seen during ranking, even if it has already scrolled away. */
+internal suspend fun readWithHomeExposure(
+    retained: HomeFeedCapture?, exposed: () -> Set<String>, rerank: Boolean = false,
+    read: suspend (Set<String>) -> HomeFeedCapture
+): HomeFeedCapture {
+    var known = exposed()
+    repeat(2) {
+        val result = read(known)
+        if (retained == null || retained.refresh != result.refresh || retained.policy != result.policy ||
+            (!rerank && !retained.needsSessionRerank(result.sessionRevision))) return result
+        val latest = exposed()
+        if (retained.exposedPrefix(latest) <= retained.exposedPrefix(known)) return result
+        known = latest
+    }
+    // Continuous scrolling can outpace both reads. Keep the entire admitted old page
+    // on this pass so another exposure cannot invalidate it again.
+    return read(known + retained?.feed?.rows.orEmpty().map { it.hit.id() })
+}
+
+internal sealed interface SessionDiscoveryResult {
+    data object Completed : SessionDiscoveryResult
+    data object Cancelled : SessionDiscoveryResult
+    data class Deferred(val retryAt: Long) : SessionDiscoveryResult
+    data class Failed(val retryAt: Long) : SessionDiscoveryResult
+}
+
+/** One pending meaningful visit, retained across Home effect cancellation and resumption. */
+internal class HomeSessionDiscovery {
+    private var visit = 0L
+    private var expiresAt = 0L
+    private var readyAt = 0L
+    private var failures = 0
+    private var deferrals = 0
+    private var finished = false
+
+    fun readyAt(revision: Long, now: Long): Long? {
+        if (revision < visit || revision <= 0) return null
+        if (revision > visit) {
+            visit = revision
+            expiresAt = now + 24 * 60_000L
+            readyAt = now
+            failures = 0
+            deferrals = 0
+            finished = false
+        }
+        return maxOf(readyAt, now).takeIf { !finished && it < expiresAt }
+    }
+
+    fun record(revision: Long, result: SessionDiscoveryResult, now: Long) {
+        if (revision != visit || finished) return
+        when (result) {
+            SessionDiscoveryResult.Completed -> finished = true
+            SessionDiscoveryResult.Cancelled -> Unit
+            is SessionDiscoveryResult.Deferred -> {
+                finished = ++deferrals >= 4
+                readyAt = maxOf(now + HOME_PAGE_COOLDOWN_MS, result.retryAt)
+            }
+            is SessionDiscoveryResult.Failed -> {
+                finished = ++failures >= 2
+                readyAt = maxOf(now + HOME_PAGE_RETRY_MS, result.retryAt)
+            }
+        }
+    }
 }
 
 internal suspend fun readHomeCapture(
     library: Library, refresh: Int, rotationTakeoutRevision: Long,
     previousPage: Set<String>, recentRefreshIds: Set<String>,
-    retained: HomeFeedCapture? = null, append: Boolean = false
+    retained: HomeFeedCapture? = null, append: Boolean = false,
+    exposed: Set<String>? = null, rerank: Boolean = false
 ): HomeFeedCapture = library.read {
     val p = policy()
     val old = retained?.takeIf { it.policy == p && it.refresh == refresh }
+    val now = System.currentTimeMillis()
+    val sessionRevision = library.sessionRevision.value
+    val reorder = old != null && exposed != null && (rerank || old.needsSessionRerank(sessionRevision, now))
+    val prefix = if (reorder) {
+        old.feed.rows.take(old.exposedPrefix(exposed.orEmpty()))
+    } else old?.feed?.rows.orEmpty()
+    val discardedTail = if (reorder) old?.feed?.rows.orEmpty().drop(prefix.size).map { it.hit.id() } else emptyList()
+    val seen = old?.seenIds.orEmpty() - discardedTail.toSet()
     val feed = when {
-        old != null -> recommendations(retainedHomeRows = old.feed.rows, homeSeenIds = old.seenIds,
-            homeAppendLimit = if (append) HOME_REFRESH_PAGE else 0, homeSeed = refresh.toLong())
+        old != null -> recommendations(now = now, retainedHomeRows = prefix, homeSeenIds = seen,
+            homeAppendLimit = if (append || reorder) HOME_REFRESH_PAGE else 0, homeSeed = refresh.toLong())
         rotationTakeoutRevision == p.takeoutRevision && previousPage.isNotEmpty() ->
-            homeRefreshRecommendations(previousPage, recentRefreshIds, seed = refresh.toLong())
-        else -> recommendations(homeSeed = refresh.toLong())
+            homeRefreshRecommendations(previousPage, recentRefreshIds, now = now, seed = refresh.toLong())
+        else -> recommendations(now = now, homeSeed = refresh.toLong())
+    }
+    val recheckAt = when {
+        old != null && !reorder -> old.sessionRecheckAt
+        p.personal && p.learning && sessionPreferences.hasRecentVisit(now) -> now + 2 * 60_000
+        else -> null
     }
     HomeFeedCapture(feed, p, library.revision.value, library.homeInvalidation.value,
-        library.viewingRevision.value, refresh, old?.seenIds.orEmpty() + feed.rows.map { it.hit.id() })
+        library.viewingRevision.value, refresh, seen + feed.rows.map { it.hit.id() }, sessionRevision, recheckAt)
 }

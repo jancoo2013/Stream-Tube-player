@@ -40,6 +40,7 @@ internal fun LibraryDb.advanceEpoch() {
     execute("""INSERT INTO settings VALUES('rec.epoch','1')
         ON CONFLICT(name) DO UPDATE SET value=CAST(value AS INTEGER)+1""")
     clearTopicMetadata()
+    sessionPreferences.clear()
 }
 internal fun LibraryDb.resetProfile() {
     advanceEpoch()
@@ -52,6 +53,7 @@ internal fun LibraryDb.resetProfile() {
 }
 internal fun LibraryDb.replaceLearnedEvidence() {
     clearTopicMetadata()
+    sessionPreferences.clear()
     execute("DELETE FROM rec_evidence WHERE kind NOT IN ('favorite','later','sub')")
     execute("DELETE FROM rec_watch_sessions")
     execute("DELETE FROM rec_cache WHERE source NOT LIKE 'public:%'")
@@ -87,44 +89,41 @@ internal fun LibraryDb.observe(kind: String, hit: LabProvider.Hit? = null, term:
 }
 internal data class ViewingSummary(val key: String, val epoch: Long, val active: Long, val media: Long,
     val covered: Long, val background: Long, val seeks: Int, val skips: Int, val pauses: Int, val ended: Boolean, val duration: Long,
-    val visitKey: String = key)
+    val visitKey: String = key, val foregroundActive: Long = 0, val foregroundCovered: Long = 0) {
+    fun viewingSignal(): Model.ViewingSignal = Model.viewingSignal(foregroundActive, foregroundCovered, duration)
+}
+
 internal fun LibraryDb.saveViewing(hit: LabProvider.Hit, s: ViewingSummary, now: Long): Boolean {
-    if (!Model.isMeaningfulWatch(s.active, s.covered)) return false
+    if (!s.viewingSignal().level().meaningful()) return false
     val policy = policy()
     if (!policy.learning || policy.epoch != s.epoch) return false
-    val previous = if (RecentTopicPreferences.meaningful(s.active, s.covered)) {
-        rows("SELECT active,media,covered FROM rec_evidence WHERE key=? AND kind='watch' AND video_id=?",
-            s.key,hit.id()) { Triple(it.getLong(0),it.getLong(1),it.getLong(2)) }.firstOrNull()
-            ?: Triple(0L,0L,0L)
-    } else null
+    val previous = rows("""SELECT active,covered FROM rec_evidence
+        WHERE key=? AND kind='watch' AND video_id=? AND viewing_calibrated=1""",
+        s.visitKey, hit.id()) { it.getLong(0) to it.getLong(1) }.firstOrNull()
     contentMetadata(hit)
-    // Each checkpoint is a cumulative snapshot of one session. Only new viewing refreshes its age.
-    execute("""INSERT INTO rec_evidence(key,kind,video_id,stamp,active,media,covered,background,seeks,skips,pauses,ended,duration)
-        VALUES(?,'watch',?,?,?,?,?,?,?,?,?,?,?)
+    // One cumulative row per intentional visit, including across meter resets.
+    // For calibrated rows, active and covered are foreground wall time and unique media time.
+    execute("""INSERT INTO rec_evidence(key,kind,video_id,stamp,active,media,covered,background,seeks,skips,pauses,ended,duration,viewing_calibrated)
+        VALUES(?,'watch',?,?,?,?,?,?,?,?,?,?,?,1)
         ON CONFLICT(key) DO UPDATE SET
-            stamp=CASE WHEN excluded.active>active OR excluded.covered>covered
-                THEN max(stamp,excluded.stamp) ELSE stamp END,
-            active=excluded.active,media=excluded.media,covered=excluded.covered,
+            stamp=CASE WHEN excluded.covered>covered THEN max(stamp,excluded.stamp) ELSE stamp END,
+            active=excluded.active,media=max(media,excluded.media),covered=excluded.covered,
             background=max(background,excluded.background),seeks=max(seeks,excluded.seeks),
             skips=max(skips,excluded.skips),pauses=max(pauses,excluded.pauses),ended=max(ended,excluded.ended),
-            duration=CASE WHEN excluded.duration>0 AND (duration<=0 OR excluded.active>active OR excluded.covered>covered)
-                THEN excluded.duration ELSE duration END
+            duration=CASE WHEN excluded.covered>covered THEN excluded.duration ELSE duration END
         WHERE rec_evidence.kind='watch' AND rec_evidence.video_id=excluded.video_id
-            AND excluded.active>=active AND excluded.media>=media AND excluded.covered>=covered""",
-        s.key,hit.id(),now,s.active,s.media,s.covered,s.background,s.seeks,s.skips,s.pauses,if (s.ended) 1 else 0,s.duration)
-    // Keep at most two distinct confirmed visits per video, independently of
-    // the expiring recommendation-evidence cache. A cleared history cannot be
-    // recreated by a delayed checkpoint. Settings changes do not split a visit.
-    if (RecentTopicPreferences.meaningful(s.active, s.covered)) {
-        execute("""INSERT OR IGNORE INTO rec_watch_sessions(video_id,visit_key)
-            SELECT ?,? WHERE EXISTS (SELECT 1 FROM history WHERE video_id=?)
-            AND EXISTS (SELECT 1 FROM rec_evidence WHERE key=? AND kind='watch' AND video_id=?)
-            AND (SELECT count(*) FROM rec_watch_sessions WHERE video_id=?)<2""",
-            hit.id(),s.visitKey,hit.id(),s.key,hit.id(),hit.id())
-    }
+            AND viewing_calibrated=1 AND excluded.active>=active AND excluded.covered>=covered""",
+        s.visitKey,hit.id(),now,s.foregroundActive,s.media,s.foregroundCovered,s.background,s.seeks,s.skips,s.pauses,
+        if (s.ended) 1 else 0,s.duration)
+    // Unverified historical visits remain stored, but only two independently
+    // calibrated visits can qualify this video for the repeat allowance.
+    execute("""INSERT OR IGNORE INTO rec_watch_sessions(video_id,visit_key,viewing_calibrated)
+        SELECT ?,?,1 WHERE EXISTS (SELECT 1 FROM history WHERE video_id=?)
+        AND EXISTS (SELECT 1 FROM rec_evidence WHERE key=? AND kind='watch' AND video_id=? AND viewing_calibrated=1)
+        AND (SELECT count(*) FROM rec_watch_sessions WHERE video_id=? AND viewing_calibrated=1)<2""",
+        hit.id(),s.visitKey,hit.id(),s.visitKey,hit.id(),hit.id())
     trimEvidence(now)
-    return previous != null && s.active >= previous.first && s.media >= previous.second &&
-        s.covered >= previous.third && (s.active > previous.first || s.covered > previous.third)
+    return previous == null || (s.foregroundActive >= previous.first && s.foregroundCovered > previous.second)
 }
 
 internal data class Learned(val profile: Model.Profile, val seen: Set<String>, val seeds: List<String>,
@@ -146,7 +145,7 @@ internal fun LibraryDb.learned(now: Long, enabled: Boolean, takeoutRevision: Lon
     val watched = mutableSetOf<String>()
     rows("""SELECT e.kind,e.video_id,e.term,e.stamp,e.active,e.covered,e.duration,
         v.title,v.channel_id,v.rec_text,v.rec_language,v.duration_s,v.published_ms,v.channel_name,
-        EXISTS (SELECT 1 FROM history h WHERE h.video_id=e.video_id)
+        EXISTS (SELECT 1 FROM history h WHERE h.video_id=e.video_id),e.viewing_calibrated
         FROM rec_evidence e LEFT JOIN videos v ON v.id=e.video_id
         WHERE e.stamp>=? ORDER BY e.stamp,e.key LIMIT 768""", (now-240*DAY_MS).toString()) { c ->
         val kind = c.getString(0)
@@ -156,8 +155,12 @@ internal fun LibraryDb.learned(now: Long, enabled: Boolean, takeoutRevision: Lon
         val time = c.getLong(3)
         val strength = when (kind) {
             "watch" -> {
+                if (c.getInt(15) == 0) {
+                    // Retain existing watched exclusions without replaying unverified learning.
+                    if (c.getLong(4) >= 5_000 && c.getLong(5) >= 5_000) seen += id
+                    return@rows Unit
+                }
                 val strength = Model.watchStrength(c.getLong(4),c.getLong(5),c.getLong(6),id in watched)
-                // Existing databases can contain very short checkpoints from older versions.
                 if (strength == 0.0) return@rows Unit
                 watched += id
                 val key = id to time / DAY_MS
@@ -170,8 +173,7 @@ internal fun LibraryDb.learned(now: Long, enabled: Boolean, takeoutRevision: Lon
             "query" -> .65
             else -> .12
         }
-        if (id.isNotEmpty() && (kind == "legacy" ||
-                (kind == "watch" && RecentTopicPreferences.meaningful(c.getLong(4), c.getLong(5))))) {
+        if (id.isNotEmpty() && (kind == "legacy" || kind == "watch")) {
             seen.remove(id)
             seen.add(id)
         }
@@ -181,7 +183,7 @@ internal fun LibraryDb.learned(now: Long, enabled: Boolean, takeoutRevision: Lon
         val observation = Model.Evidence(item,strength,time)
         evidence += observation
         if (recentTopicPolicy != null && time in (now - RecentTopicPreferences.WINDOW_MS)..now && when (kind) {
-                "watch" -> c.getInt(14) != 0 && RecentTopicPreferences.meaningful(c.getLong(4),c.getLong(5))
+                "watch" -> c.getInt(14) != 0
                 "favorite", "later" -> true
                 else -> false
             }) {

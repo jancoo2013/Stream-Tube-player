@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.jancoo2013.extractorlab
 
-import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import org.junit.Assert.*
 import org.junit.Test
@@ -13,7 +12,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class UpgradePersistenceTest {
-    @Test fun upgradeFromSchemaSixSevenAndEightPreservesSavedPreferencesAndLibrary() {
+    @Test fun upgradeFromSchemasSixThroughNinePreservesSavedPreferencesAndLibrary() {
         val context = RuntimeEnvironment.getApplication()
         val settings = mapOf(
             "quality" to "480", "speed" to "1.5", "background" to "false",
@@ -26,9 +25,11 @@ class UpgradePersistenceTest {
         )
         val video = "a".repeat(11)
         val channel = "UC" + "b".repeat(22)
+        val fingerprint = "d".repeat(32)
+        val envelope = ByteArray(60) { it.toByte() }
         val appearance = AppearanceConfig(false,0x123456)
         AppearanceStore(context).save(appearance)
-        for (oldVersion in listOf(6,7,8)) {
+        for (oldVersion in listOf(6,7,8,9)) {
             val name = "upgrade-persistence-$oldVersion.db"
             context.deleteDatabase(name)
             val file = context.getDatabasePath(name)
@@ -54,15 +55,23 @@ class UpgradePersistenceTest {
                     db.execSQL("INSERT INTO rec_watch_sessions(video_id,visit_key) VALUES(?,?)",
                         arrayOf<Any>(video,"synthetic-visit"))
                 }
+                if (oldVersion == 9) {
+                    db.execSQL("INSERT INTO rec_import_watch VALUES(?)", arrayOf<Any>(fingerprint))
+                    db.execSQL("INSERT INTO rec_import_watch_key VALUES(1,?)", arrayOf<Any>(envelope))
+                }
                 db.version = oldVersion
             }
             repeat(2) {
                 LibraryDb(context,name,requireCurrentEngine = true).use { db ->
-                    assertEquals(9,db.readableDatabase.version)
-                    assertEquals(0,db.rows("SELECT count(*) FROM rec_import_watch") { it.getInt(0) }.single())
-                    assertEquals(0,db.rows("SELECT count(*) FROM rec_import_watch_key") { it.getInt(0) }.single())
-                    assertEquals(if (oldVersion == 8) 1 else 0,
-                        db.rows("SELECT count(*) FROM rec_watch_sessions WHERE video_id=?",video) { it.getInt(0) }.single())
+                    assertEquals(10,db.readableDatabase.version)
+                    assertEquals(if (oldVersion == 9) listOf(fingerprint) else emptyList<String>(),
+                        db.rows("SELECT fingerprint FROM rec_import_watch") { it.getString(0) })
+                    val envelopes = db.rows("SELECT envelope FROM rec_import_watch_key") { it.getBlob(0) }
+                    assertEquals(if (oldVersion == 9) 1 else 0, envelopes.size)
+                    if (oldVersion == 9) assertArrayEquals(envelope, envelopes.single())
+                    assertEquals(if (oldVersion >= 8) listOf(0) else emptyList<Int>(),
+                        db.rows("SELECT viewing_calibrated FROM rec_watch_sessions WHERE video_id=?",video) { it.getInt(0) })
+                    assertTrue(db.confirmedWatchCounts().isEmpty())
                     assertEquals(settings,db.rows("SELECT name,value FROM settings") {
                         it.getString(0) to it.getString(1)
                     }.toMap())

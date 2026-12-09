@@ -91,7 +91,8 @@ class ImportedWatchIndexTest {
                 assertTrue(db.confirmedWatchCounts().isEmpty())
                 val epoch = db.policy().epoch
                 db.watched(old, now)
-                fun view(key: String) = ViewingSummary(key, epoch, 30_000, 30_000, 30_000, 0, 0, 0, 0, false, 300_000, key)
+                fun view(key: String) = ViewingSummary(key, epoch, 100_000, 100_000, 100_000, 0, 0, 0, 0, false, 300_000,
+                    foregroundActive = 100_000, foregroundCovered = 100_000)
                 db.saveViewing(old, view("first"), now)
                 assertFalse(db.recommendations(now = now).rows.any { it.hit.id() == watched })
                 db.saveViewing(old, view("second"), now + 1)
