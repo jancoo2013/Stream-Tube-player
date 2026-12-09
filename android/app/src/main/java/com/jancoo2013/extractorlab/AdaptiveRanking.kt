@@ -14,6 +14,7 @@ internal data class RankingSignals(
     val novelChannel: Boolean = false, val novelVideo: Boolean = false,
     val exposures: Int = 0,
     val session: Double = 0.0,
+    val rejectionPenalty: Double = 0.0,
 )
 
 internal data class RankingCandidate(
@@ -68,6 +69,7 @@ internal data class RankingSettings(
     val personal: Boolean, val exploration: Double, val meaningfulSubjects: Int,
     val limit: Int = 60,
     val sessionEnabled: Boolean = personal,
+    val rejectionEnabled: Boolean = sessionEnabled,
 )
 
 internal data class RankingVariant(
@@ -144,6 +146,9 @@ internal object AdaptiveRanking {
                     (s.novelChannel || s.novelVideo) && !c.candidate.seen() && s.exposures <= 0)
                     0.13 * discovery * interest * (if (s.novelChannel) 1.0 else 0.6) else 0.0,
             )
+            if (settings.rejectionEnabled && s.rejectionPenalty.isFinite() && s.rejectionPenalty > 0) {
+                contributions["rejection"] = -s.rejectionPenalty.coerceAtMost(NegativeFeedback.MAX_PENALTY)
+            }
             val score = contributions.values.sum()
             RankedVideo(c, contributions, score, score)
         }.sortedBy { it.candidate.id }.toMutableList()

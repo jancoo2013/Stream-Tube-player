@@ -51,7 +51,8 @@ internal data class HomeFeedCapture(
     val refresh: Int,
     val seenIds: Set<String>,
     val sessionRevision: Long = 0,
-    val sessionRecheckAt: Long? = null
+    val sessionRecheckAt: Long? = null,
+    val feedbackRevision: Long = 0
 ) {
     fun needsSessionRerank(revision: Long, now: Long = System.currentTimeMillis()): Boolean =
         sessionRevision != revision || (sessionRecheckAt != null && now >= sessionRecheckAt)
@@ -59,7 +60,7 @@ internal data class HomeFeedCapture(
     fun current(library: Library): Boolean =
         policy == library.recPolicy.value && revision == library.revision.value &&
             invalidation == library.homeInvalidation.value && viewing == library.viewingRevision.value &&
-            sessionRevision == library.sessionRevision.value
+            sessionRevision == library.sessionRevision.value && feedbackRevision == library.feedback.value.revision
 }
 
 internal class HomeFeedSession {
@@ -86,7 +87,7 @@ internal suspend fun readWithHomeExposure(
     repeat(2) {
         val result = read(known)
         if (retained == null || retained.refresh != result.refresh || retained.policy != result.policy ||
-            (!rerank && !retained.needsSessionRerank(result.sessionRevision))) return result
+            (!rerank && retained.feedbackRevision == result.feedbackRevision && !retained.needsSessionRerank(result.sessionRevision))) return result
         val latest = exposed()
         if (retained.exposedPrefix(latest) <= retained.exposedPrefix(known)) return result
         known = latest
@@ -152,7 +153,8 @@ internal suspend fun readHomeCapture(
     val old = retained?.takeIf { it.policy == p && it.refresh == refresh }
     val now = System.currentTimeMillis()
     val sessionRevision = library.sessionRevision.value
-    val reorder = old != null && exposed != null && (rerank || old.needsSessionRerank(sessionRevision, now))
+    val feedbackRevision = library.feedback.value.revision
+    val reorder = old != null && exposed != null && (rerank || old.feedbackRevision != feedbackRevision || old.needsSessionRerank(sessionRevision, now))
     val prefix = if (reorder) {
         old.feed.rows.take(old.exposedPrefix(exposed.orEmpty()))
     } else old?.feed?.rows.orEmpty()
@@ -171,5 +173,5 @@ internal suspend fun readHomeCapture(
         else -> null
     }
     HomeFeedCapture(feed, p, library.revision.value, library.homeInvalidation.value,
-        library.viewingRevision.value, refresh, seen + feed.rows.map { it.hit.id() }, sessionRevision, recheckAt)
+        library.viewingRevision.value, refresh, seen + feed.rows.map { it.hit.id() }, sessionRevision, recheckAt, feedbackRevision)
 }

@@ -173,8 +173,8 @@ class RecommendationIntegrationTest {
                 db.exclude("channel",channel,"Channel")
                 db.recSetting("explore","0.3")
                 db.recSetting("languages","ru,en")
-                db.writeCache("public:overview",listOf(hit(10)),now)
-                db.writeCache("topic:орбита",listOf(hit(11)),now)
+                db.writeCache("public:overview",listOf(hit(10, uploader = "UC" + "d".repeat(22))),now)
+                db.writeCache("topic:орбита",listOf(hit(11, uploader = "UC" + "d".repeat(22))),now)
                 db.execute("INSERT INTO rec_requests VALUES('public:overview',?,?,0)",now,now)
                 db.execute("INSERT INTO rec_requests VALUES('topic:орбита',?,?,0)",now,now)
             }
@@ -206,7 +206,7 @@ class RecommendationIntegrationTest {
     @Test fun enforcementAndPausedLearningAtWriteBoundary() {
         LibraryDb(context,"adaptive-controls.db").use { db ->
             val seed=hit(1)
-            val a=hit(2); val b=hit(3,"cello",null); val c=hit(4,"garden",null)
+            val a=hit(2); val b=hit(3,"cello","UC" + "d".repeat(22)); val c=hit(4,"garden",null)
             db.recSetting("learning","false")
             db.observe("query",term="sensitive",now=now)
             db.observe("preview",seed,now=now)
@@ -446,12 +446,14 @@ class RecommendationIntegrationTest {
 
     @Test fun exhaustedQueueRecommendationAppliesLanguageTopicsAndExclusions() {
         val current = hit(51, "Квантовая физика", null)
-        val previous = hit(52, "Новая физика и квантовая теория", null)
-        val next = hit(53, "Наука и квантовая физика", null)
-        val blockedVideo = hit(54, "Введение в квантовую физику", null)
+        val allowedChannel = "UC" + "d".repeat(22)
+        val previous = hit(52, "Новая физика и квантовая теория", allowedChannel)
+        val next = hit(53, "Наука и квантовая физика", allowedChannel)
+        val blockedVideo = hit(54, "Введение в квантовую физику", allowedChannel)
         val blockedChannel = hit(55, "Квантовая физика сегодня")
-        val foreign = hit(56, "Quantum physics explained", null)
-        val forbiddenTopic = hit(57, "Философия квантовой физики", null)
+        val foreign = hit(56, "Quantum physics explained", allowedChannel)
+        val forbiddenTopic = hit(57, "Философия квантовой физики", allowedChannel)
+        val unknownChannel = hit(58, "Наука и квантовая физика", null)
         LibraryDb(context, "queue-recommendations.db").use { db ->
             db.recSetting("languages", "ru")
             db.recSetting("manualTopics", ManualInterests.encode(ManualInterests.defaults.map {
@@ -463,7 +465,7 @@ class RecommendationIntegrationTest {
             }))
             db.exclude("video", blockedVideo.id(), blockedVideo.title())
             db.exclude("channel", channel, "Blocked")
-            val candidates = listOf(previous, blockedVideo, blockedChannel, foreign, forbiddenTopic, next)
+            val candidates = listOf(previous, blockedVideo, blockedChannel, foreign, forbiddenTopic, unknownChannel, next)
             val rows = db.recommendations(current, candidates, now, excludeIds = setOf(previous.id())).rows
             assertEquals(listOf(next.id()), rows.map { it.hit.id() })
         }

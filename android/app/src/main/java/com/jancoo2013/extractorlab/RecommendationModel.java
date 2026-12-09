@@ -306,6 +306,15 @@ final class RecommendationModel {
             Map<String,Double> languagePriority, Map<String,Integer> languageRanks, Map<String,Double> manualPriority,
             Map<String,String> topicByVideo, TopicSchedule topicSchedule, Set<String> repeatIds, HomeRankContext home,
             Map<String,Double> sessionBonuses) {
+        return select(pool, p, context, personal, dismissed, blocked, now, explore, limit, languagePriority,
+                languageRanks, manualPriority, topicByVideo, topicSchedule, repeatIds, home, sessionBonuses, Map.of());
+    }
+
+    static Selection select(List<Candidate> pool, Profile p, Item context, boolean personal,
+            Set<String> dismissed, Set<String> blocked, long now, double explore, int limit,
+            Map<String,Double> languagePriority, Map<String,Integer> languageRanks, Map<String,Double> manualPriority,
+            Map<String,String> topicByVideo, TopicSchedule topicSchedule, Set<String> repeatIds, HomeRankContext home,
+            Map<String,Double> sessionBonuses, Map<String,Double> rejectionPenalties) {
         List<Score> remaining = new ArrayList<>();
         Set<String> ids = new HashSet<>();
         int excluded = 0, duplicates = 0;
@@ -318,12 +327,15 @@ final class RecommendationModel {
             double manual = personal ? Math.max(-1.6, Math.min(1.6, manualPriority.getOrDefault(v.id,0.))) : 0.;
             // Home supplies this map only when session personalization is enabled.
             double session = sessionBonuses.getOrDefault(v.id, 0.);
-            if (bonus > 0. || manual != 0. || session > 0.) {
+            // The caller supplies calibrated penalties only when learning and personalization are enabled.
+            double rejection = rejectionPenalties.getOrDefault(v.id, 0.);
+            if (bonus > 0. || manual != 0. || session > 0. || rejection > 0.) {
                 Map<String,Double> parts = new LinkedHashMap<>(base.parts);
                 if(bonus>0.) parts.put("languagePriority",bonus);
                 if(manual!=0.) parts.put("manualPriority",manual);
                 if (session > 0.) parts.put("session", session);
-                remaining.add(new Score(c, parts, base.total + bonus + manual + session,
+                if (rejection > 0.) parts.put("rejection", -rejection);
+                remaining.add(new Score(c, parts, base.total + bonus + manual + session - rejection,
                         manual > .055 ? "manual" : session > .055 ? "session" : base.reason));
             } else remaining.add(base);
         }

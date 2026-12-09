@@ -50,6 +50,9 @@ internal object InterestLanguage {
         "а", "я", "ы", "и", "е", "у", "ю", "о", "ь",
     )
 
+    internal fun isContentWord(word: String): Boolean =
+        word.length in 3..36 && word.any(Char::isLetter) && word !in standaloneFiller
+
     fun normalizedQuery(query: String): String =
         words.findAll(normalize(query.take(192))).map { it.value }.take(24).joinToString(" ")
 
@@ -128,8 +131,7 @@ internal object InterestLanguage {
                 val surface = match.value
                 val normalized = normalize(surface)
                 val root = if (normalized.length in 3..36) stem(normalized) else normalized
-                val meaningful = normalized.length in 3..36 && normalized.any { it.isLetter() } &&
-                    normalized !in standaloneFiller && root !in standaloneFiller
+                val meaningful = isContentWord(normalized) && root !in standaloneFiller
                 if (!meaningful) {
                     if (normalized in connectors && run.isNotEmpty() && connector == null) {
                         connector = normalized

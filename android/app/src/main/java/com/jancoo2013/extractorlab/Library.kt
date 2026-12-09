@@ -42,7 +42,7 @@ internal class LibraryDb(private val context: Context, name: String = "videoplay
                          internal val requireCurrentEngine: Boolean = false,
                          internal val importedWatchKeyCipher: ImportedWatchKeyCipher = AndroidImportedWatchKeyCipher) :
     SQLiteOpenHelper(context, name, null, SCHEMA_VERSION) {
-    private companion object { const val SCHEMA_VERSION = 10 }
+    private companion object { const val SCHEMA_VERSION = 11 }
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
         // Erase deleted SQLite records from reusable pages.
@@ -99,6 +99,14 @@ internal class LibraryDb(private val context: Context, name: String = "videoplay
         AND NOT EXISTS (SELECT 1 FROM rec_evidence WHERE video_id=videos.id)""")
     }
     val sessionPreferences = SessionPreferences()
+    var feedbackGeneration = 0L
+        private set
+    var exclusionGeneration = 0L
+        private set
+    fun markFeedbackChanged(exclusion: Boolean = false) {
+        feedbackGeneration++
+        if (exclusion) exclusionGeneration++
+    }
     private var takeoutCache: Pair<Long, ImportedSignals>? = null
     private var watchIndexCache: Pair<Long, ImportedWatchState>? = null
 
@@ -145,7 +153,13 @@ internal class Library(context: Context, name: String = "videoplayer-local.db",
     val preferences = prefs.asStateFlow()
     private val policyState = MutableStateFlow<LearningPolicy?>(null)
     val recPolicy = policyState.asStateFlow()
-    init { executor.execute { policyState.value = db.policy(); prefs.value = db.preferences() } }
+    private val feedbackState = MutableStateFlow(RecommendationFeedbackState())
+    val feedback = feedbackState.asStateFlow()
+    private fun publishFeedback(force: Boolean = false) {
+        if (force || feedbackState.value.revision != db.feedbackGeneration)
+            feedbackState.value = RecommendationFeedbackState(db.feedbackGeneration, db.recommendationExclusions())
+    }
+    init { executor.execute { publishFeedback(true); policyState.value = db.policy(); prefs.value = db.preferences() } }
 
     suspend fun <T> read(action: LibraryDb.() -> T): T = withContext(dispatcher) { db.action() }
     suspend fun change(action: LibraryDb.() -> Unit) = withContext(dispatcher) { applyChange(action) }
@@ -156,12 +170,14 @@ internal class Library(context: Context, name: String = "videoplayer-local.db",
 
     private fun applyChange(action: LibraryDb.() -> Unit, catalogOnly: Boolean = false) {
         db.transaction { db.action() }
+        publishFeedback()
         policyState.value = db.policy()
         if (!catalogOnly) homeInvalidations.value++
         changes.value++
     }
     fun post(notify: Boolean = false, action: LibraryDb.() -> Unit) = executor.execute {
         db.transaction { db.action() }
+        publishFeedback()
         if (notify) {
             homeInvalidations.value++
             changes.value++

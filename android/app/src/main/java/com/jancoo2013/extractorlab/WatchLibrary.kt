@@ -30,17 +30,23 @@ internal fun LibraryDb.shelf(shelf: Shelf): List<LabProvider.Hit> =
 internal fun LibraryDb.marked(id: String): Set<String> =
     rows("SELECT kind FROM collections WHERE video_id=?", id) { it.getString(0) }.toSet()
 
-internal fun LibraryDb.toggle(shelf: Shelf, hit: LabProvider.Hit, now: Long = System.currentTimeMillis()) {
+internal fun LibraryDb.toggle(shelf: Shelf, hit: LabProvider.Hit, now: Long = System.currentTimeMillis()) =
+    setSaved(shelf, hit, shelf.key !in marked(hit.id()), now)
+
+internal fun LibraryDb.setSaved(shelf: Shelf, hit: LabProvider.Hit, saved: Boolean, now: Long = System.currentTimeMillis()) {
     require(shelf != Shelf.HISTORY)
-    if (shelf.key in marked(hit.id())) remove(shelf, hit.id())
+    if (saved == (shelf.key in marked(hit.id()))) return
+    if (!saved) remove(shelf, hit.id())
     else {
         observe(shelf.key,hit,now=now)
         metadata(hit)
         execute("INSERT OR IGNORE INTO collections VALUES(?,?,?)", shelf.key, hit.id(), now)
+        markFeedbackChanged()
     }
 }
 
 internal fun LibraryDb.remove(shelf: Shelf, id: String) {
+    markFeedbackChanged()
     if (shelf == Shelf.HISTORY) {
         sessionPreferences.removeVideo(id)
         execute("DELETE FROM history WHERE video_id=?", id)
@@ -54,6 +60,7 @@ internal fun LibraryDb.remove(shelf: Shelf, id: String) {
 
 internal fun LibraryDb.clearHistory() {
     sessionPreferences.clear()
+    clearNegativeFeedback()
     execute("DELETE FROM history")
     execute("DELETE FROM positions")
     pruneUnusedVideos()

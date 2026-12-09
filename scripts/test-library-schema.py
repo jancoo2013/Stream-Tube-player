@@ -15,7 +15,8 @@ class SchemaTest(unittest.TestCase):
             for migration in sorted(SCHEMA.glob("*.sql")):
                 db.executescript(migration.read_text())
             for table in ("videos", "history", "positions", "collections", "subscriptions",
-                          "settings", "rec_evidence", "rec_cache", "rec_requests", "rec_exclusions", "rec_import_topics", "rec_topic_metadata", "rec_watch_sessions", "rec_import_watch", "rec_import_watch_key"):
+                          "settings", "rec_evidence", "rec_cache", "rec_requests", "rec_exclusions", "rec_import_topics", "rec_topic_metadata", "rec_watch_sessions", "rec_import_watch", "rec_import_watch_key",
+                          "rec_negative_feedback"):
                 with self.subTest(table=table):
                     self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone(), (0,))
             db.close()
@@ -230,6 +231,42 @@ class SchemaTest(unittest.TestCase):
                 self.assertEqual(db.execute(confirmed).fetchone(), (2,))
                 self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
                 db.close()
+
+
+    def test_negative_feedback_upgrade_and_scoped_undo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "negative.db"
+            db = sqlite3.connect(path)
+            db.execute("PRAGMA foreign_keys=ON")
+            for migration in sorted(SCHEMA.glob("*.sql"))[:10]:
+                db.executescript(migration.read_text())
+            first, second = "a" * 11, "b" * 11
+            db.executemany("INSERT INTO rec_exclusions VALUES(?,?,?)",
+                           [("video", first, "Old video"), ("channel", first, "Different exclusion")])
+            db.executescript((SCHEMA / "011.sql").read_text())
+            self.assertEqual(db.execute("SELECT count(*) FROM rec_exclusions").fetchone(), (2,))
+            self.assertEqual(db.execute("SELECT count(*) FROM rec_negative_feedback").fetchone(), (0,))
+            db.execute("INSERT INTO rec_exclusions VALUES('video',?,?)", (second, "Second video"))
+            sql = "INSERT INTO rec_negative_feedback(video_id,title,stamp) VALUES(?,?,?)"
+            db.executemany(sql, [(first, "Quantum interference experiments", 100),
+                                (second, "Quantum interference experiments", 200)])
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute(sql, (first, "Duplicate", 300))
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute(sql, ("c" * 11, "Missing exclusion", 100))
+            db.commit()
+            db.close()
+            db = sqlite3.connect(path)
+            db.execute("PRAGMA foreign_keys=ON")
+            self.assertEqual(db.execute("SELECT video_id,stamp FROM rec_negative_feedback ORDER BY stamp").fetchall(),
+                             [(first, 100), (second, 200)])
+            db.execute("DELETE FROM rec_exclusions WHERE kind='video' AND id=?", (first,))
+            db.execute("DELETE FROM rec_exclusions WHERE kind='video' AND id=?", (first,))
+            self.assertEqual(db.execute("SELECT video_id FROM rec_negative_feedback").fetchall(), [(second,)])
+            self.assertEqual(db.execute("SELECT kind,id FROM rec_exclusions ORDER BY kind").fetchall(),
+                             [("channel", first), ("video", second)])
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+            db.close()
 
 
 if __name__ == "__main__":

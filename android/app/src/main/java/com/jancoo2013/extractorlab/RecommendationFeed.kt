@@ -59,13 +59,13 @@ internal fun LibraryDb.recommendations(current: LabProvider.Hit? = null, related
         recentTopicPolicy = settings.takeIf { current == null && it.learning })
     val eligibleImports = data.imported.withoutManualOverrides(settings.manualTopics).eligibleTopics(settings)
     val localSubscriptions = if (settings.personal) subscriptions().map { it.id }.toSet() else emptySet()
-    val exclusions = exclusions()
-    val blocked = exclusions.filter { it.first=="channel" }.map { it.second }.toSet()
-    val dismissed = exclusions.filter { it.first=="video" }.map { it.second }.toSet()
+    val hard = recommendationExclusions()
+    val blocked = hard.channels
+    val dismissed = hard.videos
     val resume = if (current != null) emptyList() else videos("""JOIN positions p ON p.video_id=v.id
         JOIN history h ON h.video_id=v.id WHERE p.position_ms>0 AND (v.duration_s IS NULL OR p.position_ms<v.duration_s*1000)
         AND NOT EXISTS (SELECT 1 FROM rec_exclusions x WHERE (x.kind='video' AND x.id=v.id)
-        OR (x.kind='channel' AND x.id=v.channel_id)) ORDER BY h.watched_ms DESC LIMIT 10""")
+        OR (x.kind='channel' AND x.id=v.channel_id)) ORDER BY h.watched_ms DESC LIMIT 10""").filter { hard.allows(it) }
     val hidden = dismissed + resume.map { it.id() } + excludeIds + listOfNotNull(current?.id())
     val useEngine2 = settings.engine2Active()
     val diversityManual = settings.manualTopics.filter { it.weight in 1..99 }
@@ -96,7 +96,7 @@ internal fun LibraryDb.recommendations(current: LabProvider.Hit? = null, related
             "channel" -> data.hasInterests || source.substringAfter(':') in sessionChannels
             else -> data.hasInterests
         }
-        if (eligible) entries += entry
+        if (eligible && hard.allowsSource(source)) entries += entry
     }
     if (localSubscriptions.isNotEmpty()) entries += subscriptionCatalog()
     // Cache retention is independent of the active feed. Keep enough metadata to
@@ -105,7 +105,9 @@ internal fun LibraryDb.recommendations(current: LabProvider.Hit? = null, related
     for (row in retainedHomeRows) if (availableIds.add(row.hit.id())) {
         entries += Cached(row.hit, "retained", row.hit.item(row.catalogText, row.catalogLanguage), row.catalogText)
     }
-    val groups = entries.groupBy { it.hit.id() }
+    val groups = entries.groupBy { it.hit.id() }.filter { (id, matches) ->
+        hard.allows(id, matches.map { it.hit.channelId() })
+    }.mapValues { (_, matches) -> matches.sortedByDescending { NetworkPolicy.validChannelId(it.hit.channelId()) } }
     val storedAudio = audioLanguageEvidence()
     val audioEvidence = groups.mapNotNull { (id, matches) ->
         val evidence = storedAudio[id] ?: matches.firstOrNull {
@@ -207,15 +209,20 @@ internal fun LibraryDb.recommendations(current: LabProvider.Hit? = null, related
     val selectionLimit = if (current == null) homeAppendLimit else 8
     val sessionBonuses = if (selectionLimit > 0) SessionPreferences.bonuses(
         pageCandidates, session, homeSeed xor homeSeenIds.hashCode().toLong(), topicByVideo) else emptyMap()
+    val feedback = if (selectionLimit > 0) negativeFeedback(settings, now) else null
     val selection = if (current == null && homeAppendLimit == 0) Model.Selection(emptyList(), 0, 0)
     else if (runtime != null) {
         runtime.rank(pageCandidates.map(::publicItem), data.profile, personalized, selectionLimit,
-            previousPage, topicByVideo, topicSchedule, repeatIds, homeRank, sessionBonuses)
+            previousPage, topicByVideo, topicSchedule, repeatIds, homeRank, sessionBonuses, feedback)
     } else Model.select(pageCandidates,data.profile,current?.item(),personalized,
         hidden,blocked,now,settings.exploration,selectionLimit, candidates.associate { it.item().id() to ContentLanguages.priority(languages[it.item().id()],settings) },
         if(settings.languages.isEmpty()) emptyMap() else candidates.associate { it.item().id() to ContentLanguages.rank(languages[it.item().id()],settings) },
         manualMatches.mapValues { it.value.adjustment },
-        topicByVideo, topicSchedule, repeatIds, homeRank, sessionBonuses)
+        topicByVideo, topicSchedule, repeatIds, homeRank, sessionBonuses,
+        if (feedback == null) emptyMap() else pageCandidates.associate { c ->
+            val id = c.item().id()
+            id to feedback.penalty(groups.getValue(id).maxByOrNull { it.item.words().size }!!.hit.title().orEmpty())
+        })
     val rows = selection.rows().map {
         val hit = groups.getValue(it.candidate().item().id()).first().hit
         val reason = when(it.reason()) {
@@ -439,7 +446,9 @@ internal suspend fun refreshRecommendations(library: Library, manual: Boolean, n
         library.discoveryCursors.setScope(p)
         fun cursor(source: String) = fetch == null && !source.startsWith("related:") &&
             (!source.startsWith("channel:") || replenish) && library.discoveryCursors.cursor(source, time) != null
+        val hard = recommendationExclusions()
         fun due(sources: List<String>) = sources.filter { source ->
+            if (!hard.allowsSource(source)) return@filter false
             val hasCursor = cursor(source)
             states[recRequestKey(source)]?.due(time, manual || (continuation && hasCursor)) != false
         }
@@ -577,7 +586,7 @@ internal suspend fun refreshRecommendations(library: Library, manual: Boolean, n
             if (!library.read {
                 val current = policy()
                 if (sessionRefresh) previous = requestStates()[key]
-                sessionCurrent() && current == plannedPolicy && library.homeInvalidation.value == invalidationAtPlan &&
+                recommendationExclusions().allowsSource(source) && sessionCurrent() && current == plannedPolicy && library.homeInvalidation.value == invalidationAtPlan &&
                     recommendationScopeCurrent(plannedPolicy,current,plannedRevision,library.revision.value) &&
                     (!plannedPolicy.engine2Active() || !source.startsWith("semantic:") ||
                         source in currentSemanticSources(current, attempt)) &&

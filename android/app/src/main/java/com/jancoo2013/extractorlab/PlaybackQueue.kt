@@ -32,9 +32,11 @@ internal class PlaybackQueue(
                 (recommendationStamp == null && policy?.engine2Active() == true))) pending.clear()
     }
 
-    suspend fun next(): LabProvider.Hit? {
+    suspend fun next(admit: (LabProvider.Hit) -> Boolean = { true }): LabProvider.Hit? {
         repeat(MAX_PLAYLIST_PAGES_PER_TRANSITION + 1) { page ->
-            while (pending.isNotEmpty() && pending.first().id() in seen) pending.removeFirst()
+            while (pending.isNotEmpty() && (pending.first().id() in seen || !admit(pending.first()))) {
+                seen += pending.removeFirst().id()
+            }
             pending.firstOrNull()?.let { return it }
             if (page == MAX_PLAYLIST_PAGES_PER_TRANSITION) throw ProviderFailure("PLAYLIST_PAGE_LIMIT")
             val results = playlist?.next() ?: return null
@@ -147,12 +149,13 @@ internal fun unavailableQueueVideo(code: String): Boolean = code in setOf("NO_ST
 internal suspend fun <T : Any> nextPlayableVideo(
     queue: PlaybackQueue,
     recommend: suspend (Set<String>) -> LabProvider.Hit?,
+    admit: (LabProvider.Hit) -> Boolean = { true },
     prepare: suspend (LabProvider.Hit) -> T
 ): T? {
     repeat(5) {
         currentCoroutineContext().ensureActive()
-        val hit = queue.next() ?: recommend(queue.excludedIds)
-            ?.takeUnless { it.id() in queue.excludedIds } ?: return null
+        val hit = queue.next(admit) ?: recommend(queue.excludedIds)
+            ?.takeUnless { it.id() in queue.excludedIds || !admit(it) } ?: return null
         try {
             return prepare(hit)
         } catch (failure: ProviderFailure) {

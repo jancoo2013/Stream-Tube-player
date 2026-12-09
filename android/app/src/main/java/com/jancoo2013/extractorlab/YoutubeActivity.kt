@@ -688,7 +688,9 @@ class YoutubeActivity : ComponentActivity() {
         chapterControls: @Composable () -> Unit = {}) {
         val policy by library.recPolicy.collectAsState()
         val next = rememberNextVideos(library,hit,selectedRelated,!busy)
-        LazyColumn(modifier,contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        val actionsOwner = rememberRecommendationActions(library)
+        Box(modifier) {
+        LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             item(key="controls:"+hit.id()) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -728,8 +730,10 @@ class YoutubeActivity : ComponentActivity() {
                 RecCard(library, row, { hit ->
                     if (row.stamp?.current(library.recPolicy.value,library.revision.value) == true)
                         inspectFromRecommendation(hit, source)
-                }, !busy)
+                }, !busy, actionsOwner)
             }
+        }
+        SnackbarHost(actionsOwner.snackbar, Modifier.align(Alignment.BottomCenter))
         }
     }
 
@@ -1063,6 +1067,7 @@ class YoutubeActivity : ComponentActivity() {
         inspect(hit, queue = PlaybackQueue(hit.id(), source))
 
     private fun inspectFromRecommendation(hit: LabProvider.Hit, source: List<LabProvider.Hit>) {
+        if (!library.feedback.value.exclusions.allows(hit)) return
         val policy = library.recPolicy.value ?: return
         val stamp = RecommendationStamp(policy,library.revision.value)
         inspect(hit, queue = PlaybackQueue(hit.id(), source, recommendationSource = true,
@@ -1194,6 +1199,11 @@ class YoutubeActivity : ComponentActivity() {
         }
         val service = playbackService ?: return
         val hit = selected ?: return
+        if (!hasMedia && openingQueue?.recommendationSource == true &&
+            !library.feedback.value.exclusions.allows(hit)) {
+            error = "Видео больше не входит в рекомендации."
+            return
+        }
         error = null
         try {
             startupTrace?.add(PlaybackTrace.Event.PLAY_REQUESTED)

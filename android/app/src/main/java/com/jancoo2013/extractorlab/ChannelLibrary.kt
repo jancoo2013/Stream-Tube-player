@@ -10,11 +10,15 @@ internal fun LibraryDb.subscribed(id: String) =
     rows("SELECT 1 FROM subscriptions WHERE id=?", id) { true }.isNotEmpty()
 internal fun LibraryDb.subscribe(channel: LabProvider.Channel, now: Long = System.currentTimeMillis()) {
     require(NetworkPolicy.validChannelId(channel.id()))
+    if (subscribed(channel.id())) return
     observe("sub",term=channel.id(),now=now)
     execute("INSERT OR IGNORE INTO subscriptions(id,name,avatar) VALUES(?,?,?)", channel.id(), channel.name(),
         channel.avatar()?.takeIf(NetworkPolicy::thumbnailUrl))
+    markFeedbackChanged()
 }
 internal fun LibraryDb.unsubscribe(id: String) {
+    if (!subscribed(id)) return
+    markFeedbackChanged()
     execute("DELETE FROM rec_evidence WHERE key=?", "sub:" + id)
     execute("DELETE FROM settings WHERE name=?", "discovery.subscription." + id)
     execute("DELETE FROM subscriptions WHERE id=?", id)

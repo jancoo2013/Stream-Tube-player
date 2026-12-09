@@ -763,18 +763,17 @@ class YoutubePlaybackService : MediaSessionService() {
                         fallbackStamp = stamp
                         hit
                     },
+                    admit = { library.feedback.value.exclusions.allows(it, requireKnownChannel = false) },
                     prepare = { hit ->
                         val epoch = library.recPolicy.value?.epoch ?: -1L
                         val recommended = queue.recommendationSource || fallbackRevision != null
-                        val initialStamp = if (recommended) library.read {
+                        val initialStamp = library.read {
                             val p = policy()
-                            if (fallbackStamp?.current(p,library.revision.value) == false ||
-                                (p.engine2Active() && (!p.admitsRecommendationLanguage(ContentLanguages.recommendationTitle(hit.title())) || exclusions().any {
-                                    (it.first == "video" && it.second == hit.id()) ||
-                                        (it.first == "channel" && it.second == hit.channelId())
-                                }))) throw ProviderFailure("QUEUE_FILTERED")
-                            RecommendationStamp(p,library.revision.value)
-                        } else null
+                            if (!admitsAutomaticVideo(hit, requireKnownChannel = false) ||
+                                (recommended && fallbackStamp?.current(p,library.revision.value) == false))
+                                throw ProviderFailure("QUEUE_FILTERED")
+                            if (recommended) RecommendationStamp(p,library.revision.value) else null
+                        }
                         nextTrace?.close()
                         nextTrace = PlaybackTrace.LOCAL.begin(AUTO_ADVANCE)
                         val result = inspectForPlayback(hit.id(), nextTrace)
@@ -785,7 +784,7 @@ class YoutubePlaybackService : MediaSessionService() {
                         val enriched = hit.enrich(result.metadata())
                         val (saved, guardedPolicy, guardedRevision) = library.read {
                             val p = policy()
-                            if (initialStamp?.current(p,library.revision.value) == false)
+                            if (!admitsAutomaticVideo(enriched) || initialStamp?.current(p,library.revision.value) == false)
                                 throw ProviderFailure("QUEUE_FILTERED")
                             if (recommended && p.engine2Active()) {
                                 val x = exclusions()
@@ -794,7 +793,7 @@ class YoutubePlaybackService : MediaSessionService() {
                                 val s = Rec06AdmissionSnapshot.capture(p, library.revision.value, blocked, hidden)
                                 val item = RecommendationModel.item(enriched.id(), enriched.channelId(), enriched.title(),
                                     result.featureText(), result.language(), enriched.duration(), enriched.publishedMs() ?: 0L, enriched.channel())
-                                val language = ContentLanguages.recommendationTitle(enriched.title())
+                                val language = AudioChoices.recommendationLanguage(enriched.title(), AudioChoices.evidence(result.candidates()), p)
                                 if (!p.admitsRecommendationLanguage(language) || (blocked.isNotEmpty() && enriched.channelId().isNullOrBlank()) ||
                                     !Rec06Admission(s).metadataCandidateAllowed(s, item, language)) throw ProviderFailure("QUEUE_FILTERED")
                             }
@@ -820,6 +819,9 @@ class YoutubePlaybackService : MediaSessionService() {
                 if (next.recommendationPolicy != null &&
                     !RecommendationStamp(next.recommendationPolicy,requireNotNull(next.recommendationRevision))
                         .current(library.recPolicy.value,library.revision.value)) return@launch
+                // Recheck the latest committed hard exclusions immediately before auto-start,
+                // including explicit-list queues. Direct user opening remains unrestricted.
+                if (!library.feedback.value.exclusions.allows(next.item.hit)) return@launch
                 queueRelated = next.inspection.related()
                 startSelection(next.item, next.position, autoplay = true, automatic = true, trace = nextTrace)
                 queue.consume(next.item.hit.id())

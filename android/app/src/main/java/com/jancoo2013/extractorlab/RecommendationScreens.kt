@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
@@ -41,28 +42,66 @@ internal fun feedStatus(loaded: Boolean, size: Int, refreshing: Boolean, failed:
     else -> FeedStatus.READY
 }
 
+/** Screen-owned scope survives removing the card that initiated the action. */
+internal class RecommendationActions(private val library: Library, private val scope: CoroutineScope) {
+    val snackbar = SnackbarHostState()
+
+    fun exclude(hit: LabProvider.Hit, channel: Boolean) = scope.launch {
+        try {
+            var receipt: ExclusionUndo? = null
+            library.change { receipt = excludeRecommendation(hit, channel) }
+            val undo = receipt ?: return@launch
+            snackbar.currentSnackbarData?.dismiss()
+            val result = snackbar.showSnackbar(
+                if (channel) "Канал исключён из рекомендаций" else "Видео скрыто",
+                actionLabel = "Отменить", withDismissAction = true, duration = SnackbarDuration.Long)
+            if (result == SnackbarResult.ActionPerformed) library.change { undoRecommendation(undo) }
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { snackbar.showSnackbar("Не удалось изменить исключения") }
+    }
+
+    fun save(hit: LabProvider.Hit, shelf: Shelf, saved: Boolean) = scope.launch {
+        try { library.change { setSaved(shelf, hit, saved) } }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { snackbar.showSnackbar("Не удалось изменить библиотеку") }
+    }
+}
+
 @Composable
-internal fun RecCard(library: Library, row: RecRow, open: (LabProvider.Hit) -> Unit, enabled: Boolean, compact: Boolean = false) {
+internal fun rememberRecommendationActions(library: Library): RecommendationActions {
+    val scope = rememberCoroutineScope()
+    return remember(library, scope) { RecommendationActions(library, scope) }
+}
+
+@Composable
+internal fun RecCard(library: Library, row: RecRow, open: (LabProvider.Hit) -> Unit, enabled: Boolean,
+    actionsOwner: RecommendationActions, compact: Boolean = false) {
     val hit = row.hit
     var menu by remember(hit.id()) { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    val revision by library.revision.collectAsState()
+    val saved by produceState<Set<String>?>(null, hit.id(), menu, revision) {
+        value = if (menu) library.read { marked(hit.id()) } else null
+    }
     val actions: @Composable () -> Unit = {
     Box {
         IconButton(onClick={ menu=true }) { NavGlyph("more", "Действия с видео") }
         DropdownMenu(expanded=menu,onDismissRequest={ menu=false }) {
-            fun act(action: LibraryDb.() -> Unit) {
-                menu=false
-                scope.launch { library.change(action) }
-            }
             DropdownMenuItem(text={Text("Не интересно")},onClick={
-                act { exclude("video",hit.id(),hit.title() ?: hit.id()) }
+                menu=false
+                actionsOwner.exclude(hit, false)
             })
-            val channel = hit.channelId()
+            val channel = hit.channelId()?.takeIf(NetworkPolicy::validChannelId)
             if(channel!=null) DropdownMenuItem(text={Text("Не рекомендовать этот канал")},onClick={
-                act { exclude("channel",channel,hit.channel() ?: channel) }
+                menu=false
+                actionsOwner.exclude(hit, true)
             })
             listOf(Shelf.LATER to "Смотреть позже",Shelf.FAVORITES to "В избранное").forEach { (s,label) ->
-                DropdownMenuItem(text={Text(label)},onClick={ act { if(s.key !in marked(hit.id())) toggle(s,hit) } })
+                val marked = saved?.contains(s.key) == true
+                val caption = if (!marked) label else if (s == Shelf.LATER) "Убрать из «Смотреть позже»" else "Убрать из избранного"
+                DropdownMenuItem(text={Text(caption)},enabled=saved!=null,onClick={
+                    menu=false
+                    actionsOwner.save(hit, s, !marked)
+                })
             }
         }
     }
@@ -92,6 +131,8 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
     val viewingRevision by library.viewingRevision.collectAsState()
     val sessionRevision by library.sessionRevision.collectAsState()
     val sessionVisit by library.sessionVisitRevision.collectAsState()
+    val feedback by library.feedback.collectAsState()
+    val actionsOwner = rememberRecommendationActions(library)
     val policy by library.recPolicy.collectAsState()
     SubscriptionDiscoveryUpdates(library, online && policy?.personal == true)
     // Saved by the screen-level SaveableStateHolder across video/search/library navigation.
@@ -141,7 +182,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
 
     // One publication per completed discovery batch. Catalog-only revisions do not
     // empty the visible list; other mutations still invalidate its admission.
-    LaunchedEffect(revision, invalidation, viewingRevision, sessionRevision, policy, playbackActive, online, loading, appending, refresh) {
+    LaunchedEffect(revision, invalidation, viewingRevision, sessionRevision, feedback.revision, policy, playbackActive, online, loading, appending, refresh) {
         if (policy == null || loading || appending || playbackActive) return@LaunchedEffect
         val old = session.capture
         if (old != null && old.refresh == refresh && old.current(library) &&
@@ -246,8 +287,12 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
         }
     }
     val capture = session.capture
-    val home = capture?.takeIf { it.policy == policy && it.invalidation == invalidation }?.feed
-    val visibleRows = home?.rows.orEmpty()
+    // A committed feedback change can retain the admitted visible prefix while its tail is reranked.
+    // Never show an excluded card during that interval, even with a stale capture.
+    val home = capture?.takeIf { it.policy == policy &&
+        (it.invalidation == invalidation || it.feedbackRevision != feedback.revision) }?.feed
+    val visibleRows = home?.rows.orEmpty().filter { feedback.exclusions.allows(it.hit) }
+    val resume = home?.resume.orEmpty().filter { feedback.exclusions.allows(it) }
     val status = feedStatus(home != null, visibleRows.size, loading, partial || home?.recentFailure == true)
     LaunchedEffect(list, visibleRows.size, limit, loading, appending) {
         if (loading || appending || visibleRows.size <= limit) return@LaunchedEffect
@@ -303,6 +348,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
     }
     val visible = remember(visibleRows, limit) { visibleRows.take(limit) }
     val source = remember(visibleRows) { visibleRows.map { it.hit } }
+    Box(Modifier.fillMaxSize()) {
     LazyColumn(Modifier.fillMaxSize(), state = list,
         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -366,7 +412,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
                         } catch (cancel: CancellationException) { throw cancel }
                         catch (_: Exception) { refreshMessage = "Не удалось проверить актуальность видео." }
                     }
-                }, true, compact = true)
+                }, true, actionsOwner, compact = true)
             }
             if (appending || appendMessage.isNotEmpty()) item(key = "home:continuation") {
                 Column(Modifier.fillMaxWidth().padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -375,11 +421,13 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
                 }
             }
             // Saved progress is not a recommendation and must not pin the top of the refreshed feed.
-            if(home.resume.isNotEmpty()) item {
+            if(resume.isNotEmpty()) item {
                 Text("Продолжить просмотр",style=MaterialTheme.typography.titleMedium)
             }
-            items(home.resume,key={"resume:"+it.id()}) { hit -> VideoCard(hit,true) { open(hit, home.resume) } }
+            items(resume,key={"resume:"+it.id()}) { hit -> VideoCard(hit,true) { open(hit, resume) } }
         }
+    }
+    SnackbarHost(actionsOwner.snackbar, Modifier.align(Alignment.BottomCenter))
     }
 }
 
@@ -388,7 +436,8 @@ internal fun rememberNextVideos(library: Library, current: LabProvider.Hit, rela
                         ready: Boolean): List<RecRow> {
     val revision by library.revision.collectAsState()
     val policy by library.recPolicy.collectAsState()
-    var rows by remember(current,related,ready,policy,if (policy?.engine2Active() == true) revision else 0L) { mutableStateOf(emptyList<RecRow>()) }
+    val feedback by library.feedback.collectAsState()
+    var rows by remember(current,related,ready,policy,revision) { mutableStateOf(emptyList<RecRow>()) }
     LaunchedEffect(current,related,revision,policy,ready) {
         if(ready) {
             val (result, captured) = library.read { recommendations(current,related).rows to library.revision.value }
@@ -398,7 +447,7 @@ internal fun rememberNextVideos(library: Library, current: LabProvider.Hit, rela
             }
         }
     }
-    return rows.takeIf { ready }.orEmpty()
+    return rows.takeIf { ready }.orEmpty().filter { feedback.exclusions.allows(it.hit) }
 }
 
 @Composable
@@ -433,7 +482,7 @@ internal fun PersonalizationSettings(library: Library, p: LearningPolicy, onChan
             if(exclusions.isEmpty()) Text("Список пуст")
             exclusions.take(limit).forEach { (_,id,name) ->
                 TextButton(onClick={scope.launch {library.change {
-                    execute("DELETE FROM rec_exclusions WHERE kind=? AND id=?",type,id)
+                    restoreRecommendation(type,id)
                 }}}) { Text("Вернуть · $name") }
             }
             if(exclusions.size>limit) TextButton(onClick={limit+=12}) {Text("Показать ещё")}

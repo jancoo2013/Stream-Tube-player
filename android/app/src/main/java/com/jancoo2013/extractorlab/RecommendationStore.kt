@@ -46,6 +46,7 @@ internal fun LibraryDb.resetProfile() {
     advanceEpoch()
     removeTakeout()
     execute("DELETE FROM rec_evidence")
+    clearNegativeFeedback()
     execute("DELETE FROM rec_watch_sessions")
     execute("DELETE FROM rec_cache WHERE source NOT LIKE 'public:%'")
     execute("DELETE FROM rec_requests WHERE source NOT LIKE 'public:%'")
@@ -64,8 +65,57 @@ internal fun LibraryDb.exclusions() = rows("SELECT kind,id,label FROM rec_exclus
 }
 internal fun LibraryDb.exclude(kind: String, id: String, label: String) {
     require(kind == "video" || kind == "channel")
-    execute("INSERT OR REPLACE INTO rec_exclusions VALUES(?,?,?)", kind,id,label.take(160))
+    require(if (kind == "channel") NetworkPolicy.validChannelId(id) else NetworkPolicy.validId(id))
+    val added = rows("SELECT 1 FROM rec_exclusions WHERE kind=? AND id=?", kind, id) { true }.isEmpty()
+    execute("""INSERT INTO rec_exclusions VALUES(?,?,?)
+        ON CONFLICT(kind,id) DO UPDATE SET label=excluded.label""", kind,id,label.take(160))
+    if (added) markFeedbackChanged(exclusion = true)
 }
+/** REC-14A/14B entry point. Repeated attempts cannot add a second observation or refresh its timestamp. */
+internal fun LibraryDb.rejectVideo(hit: LabProvider.Hit, now: Long = System.currentTimeMillis()) = transaction {
+    require(NetworkPolicy.validId(hit.id()) && now >= 0)
+    val id = hit.id()
+    if (rows("SELECT 1 FROM rec_exclusions WHERE kind='video' AND id=?", id) { true }.isNotEmpty()) return@transaction
+    exclude("video", id, hit.title() ?: id)
+    val policy = policy()
+    if (policy.personal && policy.learning && NegativeFeedback.item(id, hit.title()) != null) {
+        execute("INSERT INTO rec_negative_feedback(video_id,title,stamp) VALUES(?,?,?)", id, hit.title().take(240), now)
+        execute("DELETE FROM rec_negative_feedback WHERE stamp<?", now - NegativeFeedback.MAX_AGE_MS)
+    }
+}
+
+internal fun LibraryDb.undoVideoRejection(id: String) {
+    restoreRecommendation("video", id)
+}
+
+internal fun LibraryDb.clearNegativeFeedback() {
+    execute("DELETE FROM rec_negative_feedback")
+    markFeedbackChanged()
+}
+
+internal fun LibraryDb.negativeFeedback(policy: LearningPolicy, now: Long): NegativeFeedback? {
+    if (!policy.personal || !policy.learning) return null
+    val rejected = rows("""SELECT video_id,title,stamp FROM rec_negative_feedback
+        WHERE stamp BETWEEN ? AND ? ORDER BY stamp DESC,video_id LIMIT 96""",
+        (now - NegativeFeedback.MAX_AGE_MS).toString(), now.toString()) { c ->
+        NegativeFeedback.item(c.getString(0), c.getString(1))?.let { SemanticRejection(it, c.getLong(2)) }
+    }.filterNotNull()
+    if (rejected.isEmpty()) return null
+    val recoveries = rows("""SELECT e.video_id,v.title,e.stamp,e.active,e.covered,e.duration
+        FROM rec_evidence e JOIN videos v ON v.id=e.video_id JOIN history h ON h.video_id=e.video_id
+        WHERE e.kind='watch' AND e.viewing_calibrated=1 AND e.stamp>? AND e.stamp<=?
+        AND NOT EXISTS (SELECT 1 FROM rec_exclusions x WHERE (x.kind='video' AND x.id=e.video_id)
+            OR (x.kind='channel' AND x.id=v.channel_id))
+        ORDER BY e.stamp DESC,e.key LIMIT 96""",
+        rejected.minOf { it.stamp }.toString(), now.toString()) { c ->
+        val signal = Model.viewingSignal(c.getLong(3), c.getLong(4), c.getLong(5))
+        if (!signal.level().meaningful()) null else NegativeFeedback.item(c.getString(0), c.getString(1))?.let {
+            Model.Evidence(it, signal.strength(), c.getLong(2))
+        }
+    }.filterNotNull()
+    return NegativeFeedback(rejected, recoveries, now)
+}
+
 private fun LibraryDb.trimEvidence(now: Long) {
     execute("DELETE FROM rec_evidence WHERE stamp < ?", now - 240 * DAY_MS)
     execute("DELETE FROM rec_evidence WHERE key IN (SELECT key FROM rec_evidence ORDER BY stamp DESC,key LIMIT -1 OFFSET 768)")
@@ -212,11 +262,16 @@ internal fun LibraryDb.learned(now: Long, enabled: Boolean, takeoutRevision: Lon
 
 internal fun LibraryDb.writeCache(source: String, hits: List<LabProvider.Hit>, now: Long,
                                   append: Boolean = false, deprioritizedIds: Set<String> = emptySet()) {
-    if (hits.isEmpty()) return
+    val exclusions = recommendationExclusions()
+    if (!exclusions.allowsSource(source)) return
+    val admitted = hits.groupBy { it.id() }.values.filter { matches ->
+        exclusions.allows(matches.first().id(), matches.map { it.channelId() })
+    }.map { matches -> matches.firstOrNull { NetworkPolicy.validChannelId(it.channelId()) } ?: matches.first() }
+    if (admitted.isEmpty()) return
     if (!append) execute("DELETE FROM rec_cache WHERE source=?",source)
     // When replenishing a feed, give the bounded catalog room for new IDs.
     // Older exposures remain eligible on a later session or as refresh fallback.
-    val unique = hits.distinctBy { it.id() }
+    val unique = admitted
     val ordered = if (deprioritizedIds.isEmpty()) unique else unique.sortedBy { it.id() in deprioritizedIds }
     ordered.take(REC_CATALOG_SOURCE_LIMIT).forEach {
         contentMetadata(it)
@@ -239,7 +294,7 @@ internal fun LibraryDb.recordDetails(hit: LabProvider.Hit, result: LabProvider.I
     val evidence = AudioChoices.evidence(result.candidates())
     if (evidence != null) execute("UPDATE videos SET rec_language=? WHERE id=?",evidence,hit.id())
     if (!p.learning || !p.personal || p.epoch != epoch) return
-    writeCache("related:"+hit.id(),result.related(),now)
+    if (admitsAutomaticVideo(hit)) writeCache("related:"+hit.id(),result.related(),now)
     metadata(hit)
     execute("UPDATE videos SET rec_text=?,rec_language=CASE WHEN ? IS NOT NULL THEN ? WHEN rec_language LIKE 'audio:%' THEN rec_language ELSE ? END WHERE id=?",
         result.featureText(),evidence,evidence,result.language(),hit.id())
