@@ -82,13 +82,31 @@ public final class RecommendationEvaluation {
         Profile empty = new Profile(List.of(new Evidence(video, opening, NOW)), NOW);
         check(empty.recent.isEmpty() && empty.longTerm.isEmpty(), "no learned keys from zero evidence");
 
-        double first = watchStrength(5_000, 5_000, 300_000, false);
-        double longer = watchStrength(60_000, 60_000, 300_000, false);
-        double moreCovered = watchStrength(60_000, 120_000, 300_000, false);
-        double repeated = watchStrength(60_000, 120_000, 300_000, true);
+        var weak = viewingSignal(20_000, 20_000, 300_000);
+        check(weak.level() == ViewingLevel.WEAK && weak.strength() > 0,
+            "weak curiosity is recognized but does not enter the persisted profile");
+        check(watchStrength(20_000, 20_000, 300_000, false) == 0,
+            "weak visits carry no persistent channel or topic evidence");
+        check(viewingSignal(99_999, 99_999, 300_000).level() == ViewingLevel.WEAK,
+            "coverage below one third is not meaningful");
+        double first = watchStrength(100_000, 100_000, 300_000, false);
+        double stronger = watchStrength(150_000, 150_000, 300_000, false);
+        double strongest = watchStrength(240_000, 240_000, 300_000, false);
+        double repeated = watchStrength(240_000, 240_000, 300_000, true);
+        check(viewingSignal(100_000, 100_000, 300_000).level() == ViewingLevel.MODERATE &&
+            viewingSignal(150_000, 150_000, 300_000).level() == ViewingLevel.STRONG &&
+            viewingSignal(240_000, 240_000, 300_000).level() == ViewingLevel.VERY_STRONG,
+            "approved coverage boundaries");
         Profile started = new Profile(List.of(new Evidence(video, first, NOW)), NOW);
         check(started.affinity("t:орбита") > 0, "first meaningful session contributes");
-        check(longer > first && moreCovered > longer && repeated > moreCovered, "duration, coverage and repeat contribute");
+        check(strongest > stronger && stronger > first && first > weak.strength(),
+            "increasing genuine coverage strengthens the signal");
+        check(repeated > 0 && repeated < strongest, "independent repeats have diminishing returns");
+        Profile twice = new Profile(List.of(new Evidence(video, strongest, NOW),
+            new Evidence(video, repeated, NOW)), NOW);
+        Profile once = new Profile(List.of(new Evidence(video, strongest, NOW)), NOW);
+        check(twice.affinity("t:орбита") > once.affinity("t:орбита"),
+            "a second meaningful visit still reinforces the interest");
     }
     static void transport() {
         ViewingMeter m=new ViewingMeter();
