@@ -77,7 +77,9 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/stream-tube-gradle/caches/modules-2/files-2.1
-          key: gradle-downloads-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('android/gradle/verification-metadata.xml', 'scripts/security/newpipe-verification-metadata.xml', 'android/**/*.gradle.kts', 'android/gradle/libs.versions.toml', 'scripts/bootstrap-gradle.sh', 'scripts/security/newpipe-local-publication.gradle', '.github/workflows/public-unsigned.yml') }}
+          key: gradle-downloads-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('android/gradle/verification-metadata.xml', 'scripts/security/newpipe-verification-metadata.xml', 'android/**/*.gradle.kts', 'android/gradle/libs.versions.toml', 'scripts/bootstrap-gradle.sh', 'scripts/security/newpipe-local-publication.gradle') }}
+          restore-keys: |
+            gradle-downloads-v1-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Cache Gradle compilation outputs for this source commit
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -120,8 +122,24 @@ jobs:
           verification="$GITHUB_WORKSPACE/scripts/security/newpipe-verification-metadata.xml"
           test -s "$verification"
           cp "$verification" gradle/verification-metadata.xml
-          "$RUNNER_TEMP/gradle-9.9.2/bin/gradle" --dependency-verification strict --no-daemon \
-            -I "$GITHUB_WORKSPACE/scripts/security/newpipe-local-publication.gradle" :extractor:publishReleasePublicationToLocalRepository
+          # Retry transient repository throttling only; never bypass strict verification.
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          for attempt in 1 2 3; do
+            echo "NewPipe dependency resolution attempt $attempt/3"
+            if "$RUNNER_TEMP/gradle-9.9.2/bin/gradle" --dependency-verification strict --no-daemon \
+                -I "$GITHUB_WORKSPACE/scripts/security/newpipe-local-publication.gradle" :extractor:publishReleasePublicationToLocalRepository 2>&1 | tee "$log"; then
+              break
+            else
+              status=$?
+            fi
+            if [ "$attempt" -eq 3 ] || \
+               grep -Eqi 'Dependency verification failed|checksum mismatch|Compilation failed|Compilation error|There were failing tests' "$log" || \
+               ! grep -Eqi 'Received status code (429|502|503|504)([^0-9]|$)' "$log"; then
+              exit "$status"
+            fi
+            sleep "$((attempt * 60))"
+          done
           repo="$PWD/extractor/build/maven"
           test -s "$repo/net/newpipe/extractor/v0.27.1/extractor-v0.27.1.jar"
           echo "EXTRACTOR_REPO=$repo" >> "$GITHUB_ENV"
