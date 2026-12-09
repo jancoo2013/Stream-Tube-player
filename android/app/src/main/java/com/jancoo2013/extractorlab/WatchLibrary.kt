@@ -59,7 +59,9 @@ internal fun LibraryDb.remove(shelf: Shelf, id: String) {
 }
 
 internal fun LibraryDb.clearHistory() {
-    sessionPreferences.clear()
+    // Invalidate in-flight viewing checkpoints and REC-15A/B impression scopes.
+    // Keep long-term learned evidence, saved items, explicit exclusions and user settings.
+    advanceEpoch()
     clearNegativeFeedback()
     execute("DELETE FROM history")
     execute("DELETE FROM positions")
