@@ -9,6 +9,11 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import android.os.SystemClock
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -141,7 +146,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
     var completedPolicySignature by rememberSaveable { mutableIntStateOf(Int.MIN_VALUE) }
     var completedTakeoutRevision by rememberSaveable { mutableLongStateOf(-1L) }
     var rotationTakeoutRevision by rememberSaveable { mutableLongStateOf(-1L) }
-    // Capture the real displayed IDs before refresh, and retain them across navigation.
+    // Keep explicit refresh rotation separate from qualified, actual impressions.
     var previousPage by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var recentRefreshIds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val scope = rememberCoroutineScope()
@@ -211,7 +216,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
             val old = expected?.takeIf { !manual && it.refresh == refresh && it.policy == currentPolicy }
             var result = RefreshOutcome(0, 0)
             var refreshed = readFeed(old)
-            val exposed = before + recentRefreshIds
+            val exposed = recentRefreshIds.toSet()
             if (!manual || homeRefreshNovelty(before, refreshed.feed.rows).replacements < HOME_REFRESH_PAGE) {
                 result = refreshRecommendations(library, manual, importRevision = importRevision,
                     exposedIds = if (manual) exposed else emptySet())
@@ -256,7 +261,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
             delay((next - now).coerceAtLeast(0))
             if (library.sessionVisitRevision.value != requestedVisit || library.recPolicy.value != currentPolicy) break
             val result = try {
-                refreshRecommendations(library, manual = false, exposedIds = session.exposed.toSet(),
+                refreshRecommendations(library, manual = false, exposedIds = session.impressions.recentIds(SystemClock.elapsedRealtime()),
                     sessionVisit = requestedVisit)
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) {
@@ -348,6 +353,32 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
     }
     val visible = remember(visibleRows, limit) { visibleRows.take(limit) }
     val source = remember(visibleRows) { visibleRows.map { it.hit } }
+    val impressionRows by rememberUpdatedState(remember(visible) { visible.associateBy { it.hit.id() } })
+    val view = LocalView.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(list, refresh, policy, playbackActive, view, lifecycle) {
+        if (session.impressions.setScope(policy)) recentRefreshIds = arrayListOf()
+        if (policy == null || playbackActive) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            try {
+                while (true) {
+                    if (view.isShown && view.hasWindowFocus() &&
+                        session.capture?.refresh == refresh && session.capture?.policy == policy) {
+                        val layout = list.layoutInfo
+                        val cards = layout.visibleItemsInfo.mapNotNull { item ->
+                            val id = item.key as? String ?: return@mapNotNull null
+                            val row = impressionRows[id] ?: return@mapNotNull null
+                            if (!qualifiesHomeImpression(item.offset, item.size,
+                                    layout.viewportStartOffset, layout.viewportEndOffset)) return@mapNotNull null
+                            VisibleHomeCard(row.hit.id(), row.hit.channelId()?.takeIf(NetworkPolicy::validChannelId))
+                        }
+                        session.impressions.sample(refresh, SystemClock.elapsedRealtime(), cards)
+                    } else session.impressions.pause()
+                    delay(HOME_IMPRESSION_SAMPLE_MS)
+                }
+            } finally { session.impressions.pause() }
+        }
+    }
     Box(Modifier.fillMaxSize()) {
     LazyColumn(Modifier.fillMaxSize(), state = list,
         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
@@ -368,8 +399,9 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
                         onClick = {
                             val displayed = visibleRows.take(limit).map { it.hit.id() }
                             previousPage = ArrayList(displayed)
-                            val history = if (rotationTakeoutRevision == policy?.takeoutRevision) recentRefreshIds else emptyList()
-                            recentRefreshIds = rememberRefreshedIds(history, displayed)
+                            // Unseen prepared cards are only rotation exclusions, not impressions.
+                            recentRefreshIds = rememberRefreshedIds(emptyList(),
+                                session.impressions.recentIds(SystemClock.elapsedRealtime()).toList())
                             rotationTakeoutRevision = policy?.takeoutRevision ?: -1L
                             session.exposed.clear()
                             refresh++; limit = HOME_REFRESH_PAGE

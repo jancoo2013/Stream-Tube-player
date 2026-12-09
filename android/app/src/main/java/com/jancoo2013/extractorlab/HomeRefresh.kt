@@ -14,18 +14,19 @@ internal fun rememberRefreshedIds(history: List<String>, displayed: List<String>
  * Every tier runs the original admission and ranking pipeline.
  */
 internal fun LibraryDb.homeRefreshRecommendations(previous: Set<String>, recent: Set<String>,
-        now: Long = System.currentTimeMillis(), seed: Long = 0): FeedSnapshot {
+        now: Long = System.currentTimeMillis(), seed: Long = 0,
+        impressionIds: Set<String> = previous): FeedSnapshot {
     if (previous.isEmpty() && recent.isEmpty()) return recommendations(now = now, homeSeed = seed)
-    val fresh = recommendations(now = now, previousPage = previous, homeSeed = seed,
+    val fresh = recommendations(now = now, previousPage = impressionIds, homeSeed = seed,
         refreshExcludedIds = previous + recent)
     if (fresh.rows.size >= HOME_REFRESH_PAGE) return fresh
     val different = if ((recent - previous).isEmpty()) fresh else {
-        val relaxed = recommendations(now = now, previousPage = previous, homeSeed = seed,
+        val relaxed = recommendations(now = now, previousPage = impressionIds, homeSeed = seed,
             refreshExcludedIds = previous)
         relaxed.copy(rows = mergeRepeatLimitedRows(fresh.rows + relaxed.rows))
     }
     if (different.rows.size >= HOME_REFRESH_PAGE) return different
-    val fallback = recommendations(now = now, previousPage = previous, homeSeed = seed)
+    val fallback = recommendations(now = now, previousPage = impressionIds, homeSeed = seed)
     return fallback.copy(rows = mergeRepeatLimitedRows(different.rows + fallback.rows))
 }
 

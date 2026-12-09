@@ -65,7 +65,9 @@ internal data class HomeFeedCapture(
 
 internal class HomeFeedSession {
     var capture by mutableStateOf<HomeFeedCapture?>(null)
+    // Structural exposure protects the scroll prefix even for fleeting visibility.
     val exposed = mutableSetOf<String>()
+    val impressions = HomeImpressions()
     val discovery = HomeSessionDiscovery()
 
     fun publish(expected: HomeFeedCapture?, result: HomeFeedCapture, refresh: Int, current: Boolean): Boolean {
@@ -164,7 +166,8 @@ internal suspend fun readHomeCapture(
         old != null -> recommendations(now = now, retainedHomeRows = prefix, homeSeenIds = seen,
             homeAppendLimit = if (append || reorder) HOME_REFRESH_PAGE else 0, homeSeed = refresh.toLong())
         rotationTakeoutRevision == p.takeoutRevision && previousPage.isNotEmpty() ->
-            homeRefreshRecommendations(previousPage, recentRefreshIds, now = now, seed = refresh.toLong())
+            homeRefreshRecommendations(previousPage, recentRefreshIds, now = now, seed = refresh.toLong(),
+                impressionIds = recentRefreshIds)
         else -> recommendations(now = now, homeSeed = refresh.toLong())
     }
     val recheckAt = when {
