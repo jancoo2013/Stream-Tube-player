@@ -191,11 +191,13 @@ internal class Library(context: Context, name: String = "videoplayer-local.db",
         }
     }
     fun recordViewing(hit: LabProvider.Hit, summary: ViewingSummary, now: Long) = executor.execute {
+        // A still-playing item can acquire a new meter after history was erased.
+        // Only an active history entry can receive checkpoints from playback.
+        if (db.rows("SELECT 1 FROM history WHERE video_id=?", hit.id()) { true }.isEmpty()) return@execute
         val changed = db.transaction { db.saveViewing(hit,summary,now) }
         if (summary.viewingSignal().level() != RecommendationModel.ViewingLevel.NEUTRAL) {
             val policy = db.policy()
-            if (policy.personal && policy.learning && policy.epoch == summary.epoch &&
-                db.rows("SELECT 1 FROM history WHERE video_id=?", hit.id()) { true }.isNotEmpty()) {
+            if (policy.personal && policy.learning && policy.epoch == summary.epoch) {
                 db.sessionPreferences.record(hit, summary, now)?.let { first ->
                     sessionChanges.value++
                     if (first) sessionVisits.value++

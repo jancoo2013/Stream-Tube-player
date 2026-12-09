@@ -87,6 +87,7 @@ internal class HomeImpressions {
         return impressions.takeIf { it.isNotEmpty() }?.let { HomeSaturationInput(now, it) }
     }
 
-    fun recentIds(now: Long): Set<String> =
-        recent(now).mapTo(linkedSetOf()) { it.videoId }
+    fun recentIds(expectedScope: Any?, now: Long): Set<String> =
+        if (expectedScope == null || scope != expectedScope) emptySet()
+        else recent(now).mapTo(linkedSetOf()) { it.videoId }
 }

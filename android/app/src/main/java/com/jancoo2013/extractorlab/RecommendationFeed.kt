@@ -449,6 +449,7 @@ internal suspend fun refreshRecommendations(library: Library, manual: Boolean, n
     continuation: Boolean = false,
     exposedIds: Set<String> = emptySet(),
     sessionVisit: Long? = null,
+    impressionScope: Pair<LearningPolicy, Long>? = null,
     fetchPage: suspend (String, Page?) -> LabProvider.SearchResult = ::discover): RefreshOutcome = library.recommendationRefresh.withLock {
     val sessionRefresh = sessionVisit != null
     fun sessionCurrent() = !sessionRefresh || library.sessionVisitRevision.value == sessionVisit
@@ -459,8 +460,12 @@ internal suspend fun refreshRecommendations(library: Library, manual: Boolean, n
     if (importRevision != null && library.completedImportRefresh == importRevision)
         return@withLock RefreshOutcome(0, 0)
 
-    val replenish = importRevision == null && (continuation || exposedIds.isNotEmpty() || sessionRefresh)
-    val invocationPolicy = library.read { policy() }
+    val (invocationPolicy, admittedExposures) = library.read {
+        val current = policy()
+        val scopeMatches = impressionScope == (current to library.homeImpressionRevision.value)
+        current to if (impressionScope == null || scopeMatches) exposedIds else emptySet()
+    }
+    val replenish = importRevision == null && (continuation || admittedExposures.isNotEmpty() || sessionRefresh)
     val strictInvocation = invocationPolicy.personal && ManualInterests.exclusiveTopic(invocationPolicy.manualTopics) != null
     // Share the existing request budget with the persistent subscription queue.
     val subscriptionOutcome = if (!sessionRefresh && importRevision == null &&
@@ -533,7 +538,7 @@ internal suspend fun refreshRecommendations(library: Library, manual: Boolean, n
                 Triple(it.getString(0), it.getString(1), it.getString(2))
             }.mapNotNull { (source, id, channel) ->
                 val topic = AdaptiveDiscovery.topic(source)
-                if (topic == null || id in dismissed || id in exposedIds || priorWatches?.contains(id) == true || channel in blocked ||
+                if (topic == null || id in dismissed || id in admittedExposures || priorWatches?.contains(id) == true || channel in blocked ||
                     (useEngine2 && blocked.isNotEmpty() && channel.isNullOrBlank())) null else topic to id
             }.groupBy({ it.first }, { it.second }).mapValues { it.value.toSet().size }
             if (sessionRefresh && sessionTopics.isNotEmpty())
@@ -651,7 +656,7 @@ internal suspend fun refreshRecommendations(library: Library, manual: Boolean, n
                 if (hits.isNotEmpty()) {
                     val canReplace = !failed || rows("SELECT 1 FROM rec_cache WHERE source=? LIMIT 1", key) { true }.isEmpty()
                     if (canReplace) {
-                        val deprioritized = if (replenish) exposedIds + confirmedWatchCounts().keys else emptySet()
+                        val deprioritized = if (replenish) admittedExposures + confirmedWatchCounts().keys else emptySet()
                         writeCache(key, hits, time, append = paged, deprioritizedIds = deprioritized)
                     }
                 }

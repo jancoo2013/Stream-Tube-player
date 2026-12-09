@@ -150,6 +150,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
     // Keep explicit refresh rotation separate from qualified, actual impressions.
     var previousPage by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var recentRefreshIds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var recentRefreshRevision by rememberSaveable { mutableLongStateOf(-1L) }
     val scope = rememberCoroutineScope()
     var loading by remember(refresh, online, policy) {
         mutableStateOf(policy?.let {
@@ -170,17 +171,18 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
             .collect { session.exposed.addAll(it) }
     }
 
-    fun saturationScope(): Pair<LearningPolicy, Long>? = library.recPolicy.value
-        ?.takeIf { it.personal && it.learning }?.let { it to library.homeImpressionRevision.value }
+    fun currentImpressionScope(): Pair<LearningPolicy, Long>? =
+        library.recPolicy.value?.let { it to library.homeImpressionRevision.value }
 
     suspend fun readFeed(retained: HomeFeedCapture? = null, append: Boolean = false, rerank: Boolean = false,
                          prepareTail: Boolean = false): HomeFeedCapture {
         val requestedRefresh = refresh
         val rotation = rotationTakeoutRevision
         val previous = previousPage.toSet()
-        val recent = recentRefreshIds.toSet()
-        val impressionScope = saturationScope()
-        val saturation = impressionScope?.let { session.impressions.saturationInput(it, SystemClock.elapsedRealtime()) }
+        val impressionScope = currentImpressionScope()
+        val recent = if (recentRefreshRevision == impressionScope?.second) recentRefreshIds.toSet() else emptySet()
+        val saturation = impressionScope?.takeIf { it.first.personal && it.first.learning }
+            ?.let { session.impressions.saturationInput(it, SystemClock.elapsedRealtime()) }
         if (prepareTail && retained != null && saturation == null && !retained.saturationApplied &&
             !retained.needsSessionRerank(library.sessionRevision.value)) return retained
         val reorder = rerank || (prepareTail && (saturation != null || retained?.saturationApplied == true))
@@ -227,15 +229,17 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
             val old = expected?.takeIf { !manual && it.refresh == refresh && it.policy == currentPolicy }
             var result = RefreshOutcome(0, 0)
             var refreshed = readFeed(old)
-            val exposed = recentRefreshIds.toSet()
+            val impressionScope = currentImpressionScope()
+            val exposed = if (recentRefreshRevision == impressionScope?.second)
+                recentRefreshIds.toSet() else emptySet()
             if (!manual || homeRefreshNovelty(before, refreshed.feed.rows).replacements < HOME_REFRESH_PAGE) {
                 result = refreshRecommendations(library, manual, importRevision = importRevision,
-                    exposedIds = if (manual) exposed else emptySet())
+                    exposedIds = if (manual) exposed else emptySet(), impressionScope = impressionScope)
                 refreshed = readFeed(old)
                 if (manual && result.requests > result.failures &&
                     homeRefreshNovelty(before, refreshed.feed.rows).replacements < HOME_REFRESH_PAGE &&
                     library.recPolicy.value == currentPolicy) {
-                    val extra = refreshRecommendations(library, true, exposedIds = exposed)
+                    val extra = refreshRecommendations(library, true, exposedIds = exposed, impressionScope = impressionScope)
                     result = RefreshOutcome(result.requests + extra.requests, result.failures + extra.failures)
                     refreshed = readFeed()
                 }
@@ -272,8 +276,10 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
             delay((next - now).coerceAtLeast(0))
             if (library.sessionVisitRevision.value != requestedVisit || library.recPolicy.value != currentPolicy) break
             val result = try {
-                refreshRecommendations(library, manual = false, exposedIds = session.impressions.recentIds(SystemClock.elapsedRealtime()),
-                    sessionVisit = requestedVisit)
+                val impressionScope = currentImpressionScope()
+                refreshRecommendations(library, manual = false,
+                    exposedIds = session.impressions.recentIds(impressionScope, SystemClock.elapsedRealtime()),
+                    sessionVisit = requestedVisit, impressionScope = impressionScope)
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) {
                 RefreshOutcome(0, 0, SessionDiscoveryResult.Failed(System.currentTimeMillis() + HOME_PAGE_RETRY_MS))
@@ -416,8 +422,10 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
                             val displayed = visibleRows.take(limit).map { it.hit.id() }
                             previousPage = ArrayList(displayed)
                             // Unseen prepared cards are only rotation exclusions, not impressions.
+                            val impressionScope = currentImpressionScope()
+                            recentRefreshRevision = impressionScope?.second ?: -1L
                             recentRefreshIds = rememberRefreshedIds(emptyList(),
-                                session.impressions.recentIds(SystemClock.elapsedRealtime()).toList())
+                                session.impressions.recentIds(impressionScope, SystemClock.elapsedRealtime()).toList())
                             rotationTakeoutRevision = policy?.takeoutRevision ?: -1L
                             session.exposed.clear()
                             refresh++; limit = HOME_REFRESH_PAGE
