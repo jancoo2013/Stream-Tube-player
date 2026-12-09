@@ -32,7 +32,7 @@ internal sealed interface TakeoutUi {
     data object AskRemoval : TakeoutUi
     data object RemovalFailed : TakeoutUi
     data class Imported(val active: Boolean, val changed: Boolean, val subscriptionsAdded: Int? = null,
-        val importedTopics: Boolean = true) : TakeoutUi
+        val importedTopics: Boolean = true, val importedWatchIndex: Boolean = false) : TakeoutUi
     data object Removed : TakeoutUi
 }
 
@@ -123,9 +123,9 @@ internal class TakeoutViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
-    fun confirm(mode: TakeoutMode, importSubscriptions: Boolean = false) {
+    fun confirm(mode: TakeoutMode, importSubscriptions: Boolean = false, excludeImportedWatches: Boolean = false) {
         val review = state.value as? TakeoutUi.Review ?: return
-        if (!review.preview.canConfirm(importSubscriptions)) return
+        if (!review.preview.canConfirm(importSubscriptions, excludeImportedWatches)) return
         state.value = TakeoutUi.Applying
         val uri = selected
         viewModelScope.launch {
@@ -134,7 +134,7 @@ internal class TakeoutViewModel(application: Application) : AndroidViewModel(app
                 var subscriptionsAdded = 0
                 library.change {
                     before = policy().takeoutRevision
-                    subscriptionsAdded = applyTakeout(review.preview, mode, importSubscriptions)
+                    subscriptionsAdded = applyTakeout(review.preview, mode, importSubscriptions, excludeImportedWatches)
                 }
                 val (policy, active) = library.read {
                     val current = policy()
@@ -143,7 +143,8 @@ internal class TakeoutViewModel(application: Application) : AndroidViewModel(app
                 forget(uri)
                 val changed = policy.takeoutRevision != before
                 state.value = TakeoutUi.Imported(active, changed,
-                    subscriptionsAdded.takeIf { importSubscriptions }, review.preview.topics.isNotEmpty())
+                    subscriptionsAdded.takeIf { importSubscriptions }, review.preview.topics.isNotEmpty(),
+                    excludeImportedWatches && review.preview.watchIds.size > 0)
                 if (connectivity?.activeNetwork != null) {
                     if (active && changed) fetchAfterImport(policy.takeoutRevision)
                     else if (subscriptionsAdded > 0) fetchAfterImport(null)

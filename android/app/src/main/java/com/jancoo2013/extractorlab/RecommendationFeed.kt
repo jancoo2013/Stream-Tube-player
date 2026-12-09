@@ -6,15 +6,17 @@ import java.util.concurrent.Callable
 import org.schabi.newpipe.extractor.Page
 import com.jancoo2013.extractorlab.RecommendationModel as Model
 
+private const val DISCOVERY_REQUEST_TIMEOUT_MS = 18_000L
 private const val PUBLIC = "public:overview"
 internal const val REFRESH_BUDGET = 3
 internal data class RecRow(val hit: LabProvider.Hit, val reason: String, val score: Model.Score,
-    val stamp: RecommendationStamp? = null, val repeatWatch: Boolean = false)
+    val stamp: RecommendationStamp? = null, val repeatWatch: Boolean = false,
+    val catalogText: String? = null, val catalogLanguage: String? = null)
 internal data class FeedSnapshot(val rows: List<RecRow>, val resume: List<LabProvider.Hit>, val personalized: Boolean,
     val sources: Map<String,Int>, val cached: Int, val filtered: Int, val duplicates: Int, val lastSuccess: Long,
     val observations: Int, val topics: List<String>, val channels: List<String>, val attempts: Int, val recentFailure: Boolean,
     val importedTopicsActive: Boolean, val engine2Used: Boolean = false,
-    val topicAudit: Rec06TopicAudit? = null)
+    val topicAudit: Rec06TopicAudit? = null, val importedWatchIndexUnavailable: Boolean = false)
 
 private fun LabProvider.Hit.item(extra: String? = null, language: String? = null) =
     Model.item(id(),channelId(),title(),extra ?: shortDescription(),language,duration(),publishedMs() ?: 0L,channel())
@@ -48,7 +50,8 @@ internal fun LibraryDb.recommendations(current: LabProvider.Hit? = null, related
                                        refreshExcludedIds: Set<String> = emptySet(),
                                        retainedHomeRows: List<RecRow> = emptyList(),
                                        homeSeenIds: Set<String> = emptySet(),
-                                       homeAppendLimit: Int = 60): FeedSnapshot {
+                                       homeAppendLimit: Int = 60,
+                                       homeSeed: Long = 0): FeedSnapshot {
     require(homeAppendLimit in 0..60)
     require(current == null || (retainedHomeRows.isEmpty() && homeSeenIds.isEmpty()))
     val settings = policy()
@@ -91,11 +94,23 @@ internal fun LibraryDb.recommendations(current: LabProvider.Hit? = null, related
         if (eligible) entries += entry
     }
     if (localSubscriptions.isNotEmpty()) entries += subscriptionCatalog()
+    // Cache retention is independent of the active feed. Keep enough metadata to
+    // revalidate an on-screen card even if its catalog association was evicted.
+    val availableIds = entries.mapTo(hashSetOf()) { it.hit.id() }
+    for (row in retainedHomeRows) if (availableIds.add(row.hit.id())) {
+        entries += Cached(row.hit, "retained", row.hit.item(row.catalogText, row.catalogLanguage), row.catalogText)
+    }
     val groups = entries.groupBy { it.hit.id() }
-    val audioEvidence = if (useEngine2) emptyMap() else audioLanguageEvidence()
+    val storedAudio = audioLanguageEvidence()
+    val audioEvidence = groups.mapNotNull { (id, matches) ->
+        val evidence = storedAudio[id] ?: matches.firstOrNull {
+            AudioChoices.languages(it.item.language()).isNotEmpty()
+        }?.item?.language()
+        evidence?.takeIf { AudioChoices.languages(it).isNotEmpty() }?.let { id to it }
+    }.toMap()
     val languages = groups.mapValues { (id, matches) ->
         val explicit = matches.firstOrNull { it.item.language().isNotBlank() }?.item?.language()
-        if (useEngine2) ContentLanguages.recommendationTitle(matches.first().hit.title())
+        if (useEngine2) AudioChoices.recommendationLanguage(matches.first().hit.title(), audioEvidence[id], settings)
         else AudioChoices.best(audioEvidence[id], settings)
             ?: ContentLanguages.infer(matches.first().hit.title(), explicit, matches.firstNotNullOfOrNull { it.snippet ?: it.hit.shortDescription() })
     }
@@ -126,6 +141,9 @@ internal fun LibraryDb.recommendations(current: LabProvider.Hit? = null, related
     val watchCounts = if (current == null && settings.personal) confirmedWatchCounts() else emptyMap()
     val repeatIds = watchCounts.filterValues { it >= 2 }.keys
     val singleIds = watchCounts.filterValues { it == 1 }.keys
+    val importedWatch = if (current == null && settings.personal)
+        importedWatchIndex(settings.takeoutRevision) else ImportedWatchState.None
+    val importedIndex = (importedWatch as? ImportedWatchState.Ready)?.index
     val subscribed = localSubscriptions
     val candidatesBeforeTopics = allowedGroups.values.map { matches ->
         val entry = matches.maxByOrNull { it.item.words().size } ?: matches.first()
@@ -137,26 +155,34 @@ internal fun LibraryDb.recommendations(current: LabProvider.Hit? = null, related
     // Apply hard topic constraints BEFORE scoring. A ranking penalty could still
     // leak excluded videos into the feed when fewer candidates are available.
     val candidates = if (settings.personal) candidatesBeforeTopics.filter {
-        it.item().id() !in singleIds && ManualInterests.allowed(it.item(),settings.manualTopics)
+        val id = it.item().id()
+        id !in singleIds && !(current == null && id !in repeatIds &&
+            (id in data.seen || importedIndex?.contains(id) == true)) &&
+            ManualInterests.allowed(it.item(),settings.manualTopics)
     } else candidatesBeforeTopics
     fun publicItem(candidate: Model.Candidate): Rec06PublicItem {
         val id = candidate.item().id()
         val entry = groups.getValue(id).maxByOrNull { it.item.words().size }!!
         return Rec06PublicItem(candidate, com.jancoo2013.extractorlab.discovery.semantic.PublicVideoText(
             entry.hit.title().orEmpty(), (entry.snippet ?: entry.hit.shortDescription()).orEmpty(),
-            entry.hit.channel().orEmpty(), languages[id]),
-            if (candidate.subscription()) "feed" else entry.source.substringBefore(':'))
+            entry.hit.channel().orEmpty(), ContentLanguages.recommendationTitle(entry.hit.title())),
+            if (candidate.subscription()) "feed" else entry.source.substringBefore(':'),
+            recommendationLanguage = languages[id])
     }
     val candidateById = candidates.associateBy { it.item().id() }
-    val retained = retainedHomeRows.mapNotNull { row ->
+    val revalidated = retainedHomeRows.mapNotNull { row ->
         val id = row.hit.id()
         val candidate = candidateById[id] ?: return@mapNotNull null
         if (id in hidden || candidate.item().channel() in blocked ||
             (runtime != null && !runtime.admits(publicItem(candidate)))) return@mapNotNull null
-        row.copy(hit = groups.getValue(id).first().hit, repeatWatch = id in repeatIds, stamp = null)
+        val group = groups.getValue(id)
+        val evidence = group.maxByOrNull { it.item.words().size }!!
+        row.copy(hit = group.first().hit, repeatWatch = id in repeatIds, stamp = null,
+            catalogText = evidence.snippet, catalogLanguage = audioEvidence[id] ?: evidence.item.language())
     }
     // Presentation-only exclusions: do not remove learning evidence or weaken admission.
     val alreadyShown = homeSeenIds + retainedHomeRows.map { it.hit.id() }
+    val retained = appendHomeRows(revalidated, emptyList(), 0)
     val pageCandidates = candidates.filterNot { it.item().id() in alreadyShown }
     val manualMatches = if(settings.personal) candidates.associate { it.item().id() to ManualInterests.match(it.item(),settings.manualTopics) } else emptyMap()
     val diversityImports = diversityWeights.keys - diversityManual.map { it.id }.toSet()
@@ -164,14 +190,24 @@ internal fun LibraryDb.recommendations(current: LabProvider.Hit? = null, related
         val item = it.item()
         ManualInterests.diversityTopic(item, diversityManual, diversityImports)?.let { topic -> item.id() to topic }
     }.toMap()
-    val topicSchedule = Model.TopicSchedule(diversityWeights, settings.epoch xor previousPage.hashCode().toLong() xor homeSeenIds.hashCode().toLong())
+    val topicSchedule = Model.TopicSchedule(diversityWeights,
+        settings.epoch xor homeSeed xor previousPage.hashCode().toLong() xor homeSeenIds.hashCode().toLong())
+    if (topicSchedule.active()) for (row in retained.takeLast(256)) {
+        topicSchedule.advance(topicByVideo[row.hit.id()].orEmpty())
+    }
+    val homeRank = if (current == null) Model.HomeRankContext(
+        retained.takeLast(12).map { it.hit.channelId().orEmpty() }, retained.size, retained.count { it.repeatWatch }
+    ) else null
+    val selectionLimit = if (current == null) homeAppendLimit else 8
     val selection = if (current == null && homeAppendLimit == 0) Model.Selection(emptyList(), 0, 0)
     else if (runtime != null) {
-        runtime.rank(pageCandidates.map(::publicItem), data.profile, personalized, if (current == null) 60 else 8,
-            previousPage, topicByVideo, topicSchedule, repeatIds)
+        runtime.rank(pageCandidates.map(::publicItem), data.profile, personalized, selectionLimit,
+            previousPage, topicByVideo, topicSchedule, repeatIds, homeRank)
     } else Model.select(pageCandidates,data.profile,current?.item(),personalized,
-        hidden,blocked,now,settings.exploration,if(current==null) 60 else 8, candidates.associate { it.item().id() to ContentLanguages.priority(languages[it.item().id()],settings) },
-        if(settings.languages.isEmpty()) emptyMap() else candidates.associate { it.item().id() to ContentLanguages.rank(languages[it.item().id()],settings) }, manualMatches.mapValues { it.value.adjustment }, topicByVideo, topicSchedule, repeatIds)
+        hidden,blocked,now,settings.exploration,selectionLimit, candidates.associate { it.item().id() to ContentLanguages.priority(languages[it.item().id()],settings) },
+        if(settings.languages.isEmpty()) emptyMap() else candidates.associate { it.item().id() to ContentLanguages.rank(languages[it.item().id()],settings) },
+        manualMatches.mapValues { it.value.adjustment },
+        topicByVideo, topicSchedule, repeatIds, homeRank)
     val rows = selection.rows().map {
         val hit = groups.getValue(it.candidate().item().id()).first().hit
         val reason = when(it.reason()) {
@@ -191,14 +227,16 @@ internal fun LibraryDb.recommendations(current: LabProvider.Hit? = null, related
             val name = ContentLanguages.labels[languages[hit.id()]] ?: languages[hit.id()]
             when {
                 name == null -> "Язык не определён"
-                useEngine2 -> "Язык названия: $name"
                 hit.id() in audioEvidence -> "Озвучка: $name"
+                useEngine2 -> "Язык названия: $name"
                 else -> "Предположительно: $name"
             }
         }
         val manualLabel = manualMatches[hit.id()]?.takeIf { it.adjustment>0.05 }?.label?.let { "Мой интерес: $it" }.orEmpty()
+        val evidence = groups.getValue(hit.id()).maxByOrNull { it.item.words().size }!!
         RecRow(hit,listOf(manualLabel,reason,languageLabel).filter { it.isNotBlank() }.joinToString(" · "),it,
-            repeatWatch = hit.id() in repeatIds)
+            repeatWatch = hit.id() in repeatIds, catalogText = evidence.snippet,
+            catalogLanguage = audioEvidence[hit.id()] ?: evidence.item.language())
     }
     val topics = data.localTerms.take(5).map { word ->
         val key = "t:"+word
@@ -217,7 +255,8 @@ internal fun LibraryDb.recommendations(current: LabProvider.Hit? = null, related
                 else -> settings.personal || source.startsWith("public:")
             }
             eligibleSource && state.failures > 0 && !state.due(now, false)
-        }, eligibleImports.isNotEmpty(), useEngine2, topicAudit)
+        }, eligibleImports.isNotEmpty(), useEngine2, topicAudit,
+        importedWatchIndexUnavailable = importedWatch == ImportedWatchState.Unavailable)
 }
 
 internal data class RequestState(val attempt: Long,val success: Long,val failures: Int) {
@@ -290,7 +329,8 @@ internal suspend fun discover(source: String, cursor: Page?): LabProvider.Search
                     val parts=source.split(':',limit=4)
                     LabProvider.localizedSearch(parts[3],parts[1],cursor)
                 }
-                "channel" -> LabProvider.uploads(LabProvider.channel(source.substringAfter(':')),null)
+                "channel" -> LabProvider.uploads(LabProvider.channel(source.substringAfter(':')),cursor)
+                "related" -> LabProvider.relatedForDiscovery(source.substringAfter(':'))
                 "import-topic", "recent-topic" -> {
                     val parts = source.split(':')
                     val language = parts[1]
@@ -330,6 +370,26 @@ private fun LibraryDb.currentSemanticSources(p: LearningPolicy, now: Long): List
     return rec06Replay(p, now, x.filter { it.first == "channel" }.map { it.second }.toSet(),
         x.filter { it.first == "video" }.map { it.second }.toSet()).queries()
 }
+private fun LibraryDb.relatedSources(data: Learned, p: LearningPolicy, blocked: Set<String>,
+                                     dismissed: Set<String>): List<String> {
+    if (!p.personal || !p.learning || data.seeds.isEmpty()) return emptyList()
+    val seedItems = rows("""SELECT v.id,v.channel_id,v.title,v.rec_text,v.rec_language,v.duration_s,
+        v.published_ms,v.channel_name FROM videos v WHERE v.id IN (${data.seeds.joinToString(",") { "?" }})
+        AND (EXISTS (SELECT 1 FROM rec_watch_sessions w WHERE w.video_id=v.id)
+          OR EXISTS (SELECT 1 FROM collections c WHERE c.video_id=v.id AND c.kind IN ('favorite','later')))""",
+        *data.seeds.toTypedArray()) { c ->
+        Model.item(c.getString(0), c.getString(1), c.getString(2), c.getString(3),
+            c.getString(4), c.getLong(5), c.getLong(6), c.getString(7))
+    }.associateBy { it.id() }
+    val eligible = data.seeds.mapNotNull(seedItems::get).filter {
+        NetworkPolicy.validId(it.id()) && it.id() !in dismissed && it.channel() !in blocked &&
+            (blocked.isEmpty() || it.channel().isNotBlank()) && ManualInterests.allowed(it, p.manualTopics)
+    }
+    // Favor independently relevant channels over several closely related seeds.
+    val first = eligible.distinctBy { it.channel().ifEmpty { it.id() } }
+    return (first + eligible).distinctBy { it.id() }.map { "related:${it.id()}" }
+}
+
 internal data class RefreshOutcome(val requests: Int, val failures: Int)
 internal fun LibraryDb.refreshBlockedMessage(): String =
     "Доступные источники уже проверены или временно недоступны. Можно попробовать обновить снова немного позже."
@@ -337,23 +397,30 @@ internal suspend fun refreshRecommendations(library: Library, manual: Boolean, n
     fetch: (suspend (String) -> LabProvider.SearchResult)? = null,
     importRevision: Long? = null,
     continuation: Boolean = false,
+    exposedIds: Set<String> = emptySet(),
     fetchPage: suspend (String, Page?) -> LabProvider.SearchResult = ::discover): RefreshOutcome = library.recommendationRefresh.withLock {
     if (importRevision != null && library.completedImportRefresh == importRevision)
         return@withLock RefreshOutcome(0, 0)
 
-    // Reserve one of the existing three operations for the persistent subscription queue.
-    val subscriptionOutcome = if (importRevision == null && !continuation)
+    val replenish = importRevision == null && (continuation || exposedIds.isNotEmpty())
+    val invocationPolicy = library.read { policy() }
+    val strictInvocation = invocationPolicy.personal && ManualInterests.exclusiveTopic(invocationPolicy.manualTopics) != null
+    // Share the existing request budget with the persistent subscription queue.
+    val subscriptionOutcome = if (importRevision == null &&
+        (!continuation || (replenish && !strictInvocation)))
         discoverSubscriptionsLocked(library, manual, 1, now, fetch = { id -> fetch?.invoke("channel:" + id) ?: fetchPage("channel:" + id, null) })
     else RefreshOutcome(0, 0) // Preserve the independent import pipeline's initial topic-discovery budget.
-    val (plannedPolicy, plan, revisionAtPlan) = library.read {
+    val (planned, invalidationAtPlan) = library.read {
         val p = policy()
-        if (importRevision != null && p.takeoutRevision != importRevision) return@read Triple(p, emptyList<String>(), library.revision.value)
+        if (p != invocationPolicy || (importRevision != null && p.takeoutRevision != importRevision))
+            return@read Triple(p, emptyList<String>(), library.revision.value) to library.homeInvalidation.value
         val states = requestStates()
         val time = now()
         library.discoveryCursors.setScope(p)
+        fun cursor(source: String) = fetch == null && !source.startsWith("related:") &&
+            (!source.startsWith("channel:") || replenish) && library.discoveryCursors.cursor(source, time) != null
         fun due(sources: List<String>) = sources.filter { source ->
-            val hasCursor = fetch == null && !source.startsWith("channel:") &&
-                library.discoveryCursors.cursor(source, time) != null
+            val hasCursor = cursor(source)
             states[recRequestKey(source)]?.due(time, manual || (continuation && hasCursor)) != false
         }
             .sortedBy { states[recRequestKey(it)]?.attempt ?: Long.MIN_VALUE }
@@ -370,8 +437,13 @@ internal suspend fun refreshRecommendations(library: Library, manual: Boolean, n
             it.startsWith("channel:") && (it.substringAfter(':') in blocked || subscribed(it.substringAfter(':')))
         })
         val semantic = if (useEngine2) due(currentSemanticSources(p, time)) else emptyList()
+        val dismissed = exclusions().filter { it.first == "video" }.mapTo(hashSetOf()) { it.second }
+        val related = if (replenish && !strict) due(relatedSources(data, p, blocked, dismissed)) else emptyList()
+        val channels = ordinary.filter { it.startsWith("channel:") } + if (replenish && p.personal && !strict) {
+            due(data.localChannels.filter(NetworkPolicy::validChannelId)
+                .filterNot { it in blocked || it in data.subscribed }.map { "channel:$it" })
+        } else emptyList()
         val weighted = if (p.personal && !strict && importRevision == null) {
-            val dismissed = rows("SELECT id FROM rec_exclusions WHERE kind='video'") { it.getString(0) }.toSet()
             val weights = effectiveDiscoveryWeights(data, p, time, blocked, dismissed)
             val configured = p.manualTopics.map { it.id }.toSet()
             val importedIds = data.imported.withoutManualOverrides(p.manualTopics).eligibleTopics(p)
@@ -385,6 +457,7 @@ internal suspend fun refreshRecommendations(library: Library, manual: Boolean, n
             // Count unseen distinct candidates per topic rather than associations.
             // A watched or excluded video, or the same video in several queries,
             // must not make a depleted topic look sufficiently stocked.
+            val priorWatches = (importedWatchIndex(p.takeoutRevision) as? ImportedWatchState.Ready)?.index
             val inventory = rows("""SELECT c.source,c.video_id,v.channel_id FROM rec_cache c
                 JOIN videos v ON v.id=c.video_id
                 WHERE c.fetched>=? AND NOT EXISTS (SELECT 1 FROM history h WHERE h.video_id=c.video_id)""",
@@ -392,7 +465,7 @@ internal suspend fun refreshRecommendations(library: Library, manual: Boolean, n
                 Triple(it.getString(0), it.getString(1), it.getString(2))
             }.mapNotNull { (source, id, channel) ->
                 val topic = AdaptiveDiscovery.topic(source)
-                if (topic == null || id in dismissed || channel in blocked ||
+                if (topic == null || id in dismissed || id in exposedIds || priorWatches?.contains(id) == true || channel in blocked ||
                     (useEngine2 && blocked.isNotEmpty() && channel.isNullOrBlank())) null else topic to id
             }.groupBy({ it.first }, { it.second }).mapValues { it.value.toSet().size }
             AdaptiveDiscovery.order(due(explicit + imported + recentSources), weights,
@@ -414,9 +487,17 @@ internal suspend fun refreshRecommendations(library: Library, manual: Boolean, n
             else -> explicit.take(2) + distinctTopics.take(2) + ordinary.take(1) +
                 distinctTopics.drop(2) + explicit.drop(2) + imported + ordinary.drop(1)
         }
-        val budget = if (continuation) 2 else REFRESH_BUDGET - subscriptionOutcome.requests
-        Triple(p, plan.distinct().take(budget), library.revision.value)
+        val budget = (if (continuation) 2 else REFRESH_BUDGET) - subscriptionOutcome.requests
+        val chosen = if (replenish) {
+            val preferred = if (strict) explicit else
+                (plan.filterNot { it.startsWith("public:") } + semantic + related + channels +
+                    plan.filter { it.startsWith("public:") }).distinct()
+            AdaptiveDiscovery.replenish(preferred, preferred.filter(::cursor).toSet(),
+                AdaptiveDiscovery.laneAttempts(states.mapValues { it.value.attempt }), budget)
+        } else plan.distinct().take(budget)
+        Triple(p, chosen, library.revision.value) to library.homeInvalidation.value
     }
+    val (plannedPolicy, plan, revisionAtPlan) = planned
     library.discoveryCursors.setScope(plannedPolicy)
     val epoch = plannedPolicy.epoch
     var plannedRevision = revisionAtPlan
@@ -426,19 +507,21 @@ internal suspend fun refreshRecommendations(library: Library, manual: Boolean, n
         currentCoroutineContext().ensureActive()
         val attempt=now()
         val key = recRequestKey(source)
-        val cursor = if (fetch == null && !source.startsWith("channel:")) library.discoveryCursors.cursor(source, attempt) else null
+        val paged = fetch == null && !source.startsWith("related:") && (!source.startsWith("channel:") || replenish)
+        val cursor = if (paged) library.discoveryCursors.cursor(source, attempt) else null
         if (!library.read {
             val current = policy()
-            current.languages == plannedPolicy.languages && current.manualTopics == plannedPolicy.manualTopics &&
-                current.takeoutRevision == plannedPolicy.takeoutRevision &&
+            current == plannedPolicy && library.homeInvalidation.value == invalidationAtPlan &&
                 recommendationScopeCurrent(plannedPolicy,current,plannedRevision,library.revision.value) &&
                 (!plannedPolicy.engine2Active() || !source.startsWith("semantic:") ||
                     source in currentSemanticSources(current, attempt)) &&
                 claim(key,epoch,manual || (continuation && cursor != null),attempt)
         }) continue
         requests++
-        val page = try { fetch?.invoke(source) ?: fetchPage(source, cursor) } catch(cancel: CancellationException) { throw cancel }
-            catch(_: Exception) { null }
+        val page = try {
+            withTimeoutOrNull(DISCOVERY_REQUEST_TIMEOUT_MS) { fetch?.invoke(source) ?: fetchPage(source, cursor) }
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { null }
         currentCoroutineContext().ensureActive()
         val topic = source.takeIf { it.startsWith("import-topic:") || it.startsWith("recent-topic:") }?.substringAfterLast(':')
         val hits = page?.hits().orEmpty().filter { hit ->
@@ -450,8 +533,7 @@ internal suspend fun refreshRecommendations(library: Library, manual: Boolean, n
         if (failed) failures++
         library.catalogChange {
             val current = policy()
-            if (current.epoch != epoch || current.languages != plannedPolicy.languages ||
-                current.manualTopics != plannedPolicy.manualTopics || current.takeoutRevision != plannedPolicy.takeoutRevision ||
+            if (current != plannedPolicy || library.homeInvalidation.value != invalidationAtPlan ||
                 requestStates()[key]?.attempt != attempt) return@catalogChange
             if (!recommendationScopeCurrent(plannedPolicy,current,plannedRevision,library.revision.value) ||
                 (plannedPolicy.engine2Active() && source.startsWith("semantic:") &&
@@ -459,7 +541,10 @@ internal suspend fun refreshRecommendations(library: Library, manual: Boolean, n
             val time = now()
             if (hits.isNotEmpty()) {
                 val canReplace = !failed || rows("SELECT 1 FROM rec_cache WHERE source=? LIMIT 1", key) { true }.isEmpty()
-                if (canReplace) writeCache(key, hits, time, append = fetch == null && !source.startsWith("channel:"))
+                if (canReplace) {
+                    val deprioritized = if (replenish) exposedIds + confirmedWatchCounts().keys else emptySet()
+                    writeCache(key, hits, time, append = paged, deprioritizedIds = deprioritized)
+                }
             }
             if (failed) {
                 execute("UPDATE rec_requests SET failures=min(failures+1,5) WHERE source=?",key)
@@ -469,8 +554,7 @@ internal suspend fun refreshRecommendations(library: Library, manual: Boolean, n
                     library.discoveryCursors.discard(source)
             } else {
                 execute("UPDATE rec_requests SET failures=0,success=? WHERE source=?",time,key)
-                if (fetch == null && !source.startsWith("channel:"))
-                    library.discoveryCursors.accept(source, cursor, page?.next(), time)
+                if (paged) library.discoveryCursors.accept(source, cursor, page?.next(), time)
             }
             // This successful owner mutation increments the revision once; external changes invalidate the plan.
             plannedRevision = library.revision.value + 1

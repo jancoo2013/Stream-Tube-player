@@ -39,9 +39,10 @@ internal data class Preferences(
 }
 
 internal class LibraryDb(private val context: Context, name: String = "videoplayer-local.db",
-                         internal val requireCurrentEngine: Boolean = false) :
+                         internal val requireCurrentEngine: Boolean = false,
+                         internal val importedWatchKeyCipher: ImportedWatchKeyCipher = AndroidImportedWatchKeyCipher) :
     SQLiteOpenHelper(context, name, null, SCHEMA_VERSION) {
-    private companion object { const val SCHEMA_VERSION = 8 }
+    private companion object { const val SCHEMA_VERSION = 9 }
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
         // Erase deleted SQLite records from reusable pages.
@@ -98,6 +99,14 @@ internal class LibraryDb(private val context: Context, name: String = "videoplay
         AND NOT EXISTS (SELECT 1 FROM rec_evidence WHERE video_id=videos.id)""")
     }
     private var takeoutCache: Pair<Long, ImportedSignals>? = null
+    private var watchIndexCache: Pair<Long, ImportedWatchState>? = null
+
+    fun importedWatchIndex(revision: Long): ImportedWatchState {
+        watchIndexCache?.takeIf { it.first == revision }?.let { return it.second }
+        return loadImportedWatchIndex().also { watchIndexCache = revision to it }
+    }
+
+    fun invalidateImportedWatchIndex() { watchIndexCache = null }
 
     fun importedSignals(revision: Long): ImportedSignals {
         takeoutCache?.takeIf { it.first == revision }?.let { return it.second }

@@ -41,13 +41,22 @@ internal object AudioChoices {
         return if (track.audio() == null) "Встроенная дорожка · язык не указан"
             else listOf(name, kind, track.audioName()).filter { it.isNotBlank() }.distinct().joinToString(" · ")
     }
+    private fun languageCode(value: String): String? = value.trim().lowercase(java.util.Locale.ROOT)
+        .substringBefore('-').substringBefore('_').let { if (it == "iw") "he" else it }
+        .takeIf { it.matches(Regex("[a-z]{2,3}")) && it !in setOf("und", "mul", "zxx") }
+
     fun evidence(choices: List<LabProvider.Candidate>): String? {
-        val known = tracks(choices).filter { it.audioType() != "DESCRIPTIVE" }.map { it.audioLanguage() }
-            .filter { it.isNotBlank() }.distinct()
+        val known = tracks(choices).filter { it.audioType() != "DESCRIPTIVE" && it.audio() != null }
+            .mapNotNull { languageCode(it.audioLanguage()) }.distinct()
         return if (known.isEmpty()) null else "audio:" + known.joinToString(",")
     }
     fun languages(evidence: String?): List<String> = if (evidence?.startsWith("audio:") == true)
-        evidence.removePrefix("audio:").split(',').filter { it.matches(Regex("[a-z]{2,3}")) }.distinct() else emptyList()
+        evidence.removePrefix("audio:").split(',').mapNotNull(::languageCode).distinct() else emptyList()
+
+    // A known nonpreferred spoken language must not be overridden by a matching title.
+    // Without track metadata, retain the existing conservative title heuristic.
+    fun recommendationLanguage(title: String?, evidence: String?, policy: LearningPolicy): String? =
+        best(evidence, policy) ?: ContentLanguages.recommendationTitle(title)
     fun best(evidence: String?, policy: LearningPolicy): String? {
         val known = languages(evidence)
         return policy.languages.firstOrNull { it in known } ?: known.firstOrNull()

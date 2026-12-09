@@ -2,7 +2,7 @@
 <resources>
     <string name="takeout_title">Импортировать предпочтения из YouTube</string>
     <string name="takeout_settings_section">Импорт из YouTube</string>
-    <string name="takeout_explain">Google Takeout определяет интересы на устройстве. Сохраняются обобщённые веса тем и, только с твоего согласия, ID и названия подписанных каналов в библиотеке. История просмотров, поисковые запросы, пароли и данные аккаунта Google не сохраняются. ZIP останется в загрузках, пока ты сам его не удалишь.</string>
+    <string name="takeout_explain">Google Takeout определяет интересы на устройстве. Сохраняются обобщённые веса тем и, только с твоего согласия, ID и названия подписанных каналов в библиотеке. Исходные записи просмотров, поисковые запросы, пароли и данные аккаунта Google не сохраняются. Можно отдельно разрешить сохранение защищённого индекса просмотренных видео. ZIP останется в загрузках, пока ты сам его не удалишь.</string>
     <string name="takeout_steps">1. Открой Google Архиватор: YouTube уже выбран. Оставь только данные YouTube, включая историю, подписки и плейлисты; исключи загруженные видео. Формат архива — ZIP. Если история не распознаётся, попробуй JSON.\n2. Создай экспорт Google и скачай архив, когда он будет готов.\n3. Вернись в это окно и выбери скачанный ZIP. Можно также открыть ZIP через «Поделиться» → Stream Tube.</string>
     <string name="takeout_wait">Google может готовить архив от нескольких часов до нескольких дней. Закрой это окно и пользуйся Stream Tube как обычно. Когда архив будет готов, снова открой Настройки → Импорт из YouTube. Вход в Google происходит только в браузере.</string>
     <string name="takeout_open_google">Открыть Google Takeout</string>
@@ -23,7 +23,7 @@
     <string name="takeout_modes">Как обновить рекомендации</string>
     <string name="takeout_merge">Объединить с моим профилем</string>
     <string name="takeout_replace">Заменить автоматически изученные предпочтения</string>
-    <string name="takeout_merge_detail">Сохраняет максимальный вес каждой темы, не записывая историю. Ручные настройки остаются в силе.</string>
+    <string name="takeout_merge_detail">Сохраняет максимальный вес каждой темы и объединяет разрешённые индексы просмотров. Ручные настройки остаются в силе.</string>
     <string name="takeout_replace_detail">Удалит предыдущий импорт и автоматически изученные предпочтения. Ручные интересы, исключения и библиотека Stream Tube сохранятся.</string>
     <string name="takeout_confirm">Подтвердить импорт</string>
     <string name="takeout_cancel">Отмена</string>
@@ -52,4 +52,9 @@
     <string name="takeout_save_subscriptions">Сохранить подписки (%1$d)</string>
     <string name="takeout_save_both">Сохранить интересы и подписки (%1$d)</string>
     <string name="takeout_save_interests_only">Сохранить только интересы</string>
+    <string name="takeout_exclude_watched">Не рекомендовать просмотренные на YouTube видео (%1$d)</string>
+    <string name="takeout_watch_index_detail">Необязательно. На устройстве сохраняются только защищённые отпечатки ID, без дат и названий. Индекс можно удалить вместе с импортом. Записи архива не подтверждают длительность просмотров.</string>
+    <string name="takeout_save_with_index">Сохранить профиль и индекс просмотров</string>
+    <string name="takeout_save_with_index_and_subscriptions">Сохранить профиль, индекс и подписки (%1$d)</string>
+    <string name="takeout_watch_index_saved">Индекс просмотренных видео сохранён.</string>
 </resources>

@@ -69,10 +69,10 @@ internal suspend fun readHomeCapture(
     val old = retained?.takeIf { it.policy == p && it.refresh == refresh }
     val feed = when {
         old != null -> recommendations(retainedHomeRows = old.feed.rows, homeSeenIds = old.seenIds,
-            homeAppendLimit = if (append) HOME_REFRESH_PAGE else 0)
+            homeAppendLimit = if (append) HOME_REFRESH_PAGE else 0, homeSeed = refresh.toLong())
         rotationTakeoutRevision == p.takeoutRevision && previousPage.isNotEmpty() ->
-            homeRefreshRecommendations(previousPage, recentRefreshIds)
-        else -> recommendations()
+            homeRefreshRecommendations(previousPage, recentRefreshIds, seed = refresh.toLong())
+        else -> recommendations(homeSeed = refresh.toLong())
     }
     HomeFeedCapture(feed, p, library.revision.value, library.homeInvalidation.value,
         library.viewingRevision.value, refresh, old?.seenIds.orEmpty() + feed.rows.map { it.hit.id() })

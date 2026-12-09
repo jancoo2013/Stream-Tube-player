@@ -31,8 +31,9 @@ class CandidateCatalogRetentionTest {
         assertFalse(2001L in removed)
         val retained = rows.filterNot { it.rowId in removed.toSet() }
         assertEquals(51, retained.map { it.source }.distinct().size)
+        val associationsPerTopic = (REC_CATALOG_MAX_ROWS - 1) / 50
         assertTrue(retained.filter { it.source.startsWith("topic:") }
-            .groupingBy { it.source }.eachCount().values.all { it in 23..24 })
+            .groupingBy { it.source }.eachCount().values.all { it in associationsPerTopic..(associationsPerTopic + 1) })
     }
 
     @Test fun smallAndEmptyCatalogsDoNotLoseAssociations() {

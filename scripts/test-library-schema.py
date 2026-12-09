@@ -15,7 +15,7 @@ class SchemaTest(unittest.TestCase):
             for migration in sorted(SCHEMA.glob("*.sql")):
                 db.executescript(migration.read_text())
             for table in ("videos", "history", "positions", "collections", "subscriptions",
-                          "settings", "rec_evidence", "rec_cache", "rec_requests", "rec_exclusions", "rec_import_topics", "rec_topic_metadata", "rec_watch_sessions"):
+                          "settings", "rec_evidence", "rec_cache", "rec_requests", "rec_exclusions", "rec_import_topics", "rec_topic_metadata", "rec_watch_sessions", "rec_import_watch", "rec_import_watch_key"):
                 with self.subTest(table=table):
                     self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone(), (0,))
             db.close()
@@ -155,6 +155,30 @@ class SchemaTest(unittest.TestCase):
         db.execute("DELETE FROM history WHERE video_id=?", (ids[0],))
         self.assertEqual(db.execute("SELECT count(*) FROM rec_watch_sessions WHERE video_id=?", (ids[0],)).fetchone(), (0,))
         self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+        db.close()
+
+
+    def test_import_watch_index_migration_preserves_existing_library(self):
+        db = sqlite3.connect(":memory:")
+        db.execute("PRAGMA foreign_keys=ON")
+        for migration in sorted(SCHEMA.glob("*.sql")):
+            if migration.name < "009.sql":
+                db.executescript(migration.read_text())
+        video = "a" * 11
+        db.execute("INSERT INTO videos(id,title) VALUES(?,?)", (video, "Original"))
+        db.execute("INSERT INTO history VALUES(?,?)", (video, 100))
+        db.execute("INSERT INTO rec_import_topics VALUES(?,?,?)", ("science", 1, 2))
+        db.executescript((SCHEMA / "009.sql").read_text())
+        self.assertEqual(db.execute("SELECT * FROM history").fetchall(), [(video, 100)])
+        self.assertEqual(db.execute("SELECT topic FROM rec_import_topics").fetchall(), [("science",)])
+        self.assertEqual(db.execute("SELECT count(*) FROM rec_import_watch").fetchone(), (0,))
+        db.execute("INSERT INTO rec_import_watch_key VALUES(1,?)", (bytes(60),))
+        db.execute("INSERT INTO rec_import_watch VALUES(?)", ("a" * 32,))
+        for invalid in (video, "g" * 32, "a" * 33):
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("INSERT INTO rec_import_watch VALUES(?)", (invalid,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO rec_import_watch_key VALUES(2,?)", (bytes(60),))
         db.close()
 
 

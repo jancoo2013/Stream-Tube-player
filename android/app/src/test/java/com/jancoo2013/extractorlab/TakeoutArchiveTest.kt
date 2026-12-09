@@ -68,6 +68,10 @@ class TakeoutArchiveTest {
         assertEquals(Instant.parse("2026-11-29T01:02:03.123Z").toEpochMilli(), event.stamp)
         assertEquals(listOf("science"), ManualInterests.importTopicIds(event.topics).toList())
         assertEquals(0, result.topics.size) // one watch alone does not create an interest
+        assertEquals(setOf(video), result.watchIds.values)
+        assertFalse(result.canConfirm(false))
+        assertTrue(result.canConfirm(false, excludeImportedWatches = true))
+        assertFalse(result.toString().contains(video))
     }
 
     @Test fun searchAcceptsYoutubeResultsAndKeepsOnlyDerivedSignals() {

@@ -42,7 +42,7 @@ class Rec06ProductionTest {
         }
     }
 
-    @Test fun titleLanguagesAndExclusionsAreAppliedToRealFeedAndNextVideo() {
+    @Test fun audioLanguagesOverrideTitlesWithoutRelaxingExclusionsInFeedAndNextVideo() {
         LibraryDb(context,"rec06-production-language.db").use { db ->
             val a = hit(3,"English science lecture",other)
             val b = hit(4,"English science documentary",channel)
@@ -50,17 +50,22 @@ class Rec06ProductionTest {
             val d = hit(6,"English science talk",other)
             val e = hit(7,"English science interview",null)
             val current = hit(8,"The current video",other)
-            db.writeCache("public:overview",listOf(a,b,c,d,e,current),now)
-            // Audio metadata deliberately disagrees with the title. Only title language counts.
-            for (item in listOf(a,b,d,e,current)) db.execute("UPDATE videos SET rec_language='audio:ru' WHERE id=?",item.id())
-            db.execute("UPDATE videos SET rec_language='audio:en' WHERE id=?",c.id())
+            val dual = hit(81,"История космической техники",other)
+            db.writeCache("public:overview",listOf(a,b,c,d,e,current,dual),now)
+            // A known nonpreferred audio language vetoes an otherwise matching title.
+            db.execute("UPDATE videos SET rec_language='audio:ru' WHERE id=?",a.id())
+            for (item in listOf(b,c,d,e)) db.execute("UPDATE videos SET rec_language='audio:en' WHERE id=?",item.id())
+            db.execute("UPDATE videos SET rec_language='audio:ru,en' WHERE id=?",dual.id())
             db.recSetting("engine2","true")
             db.recSetting("languages","en")
             db.recSetting("unknownLanguage","true")
             db.exclude("channel",channel,"Blocked")
             db.exclude("video",d.id(),"Hidden")
-            assertEquals(setOf(a.id(),current.id()),db.recommendations(now=now).rows.map { it.hit.id() }.toSet())
-            assertEquals(listOf(a.id()),db.recommendations(current,listOf(a,b,c,d,e),now).rows.map { it.hit.id() })
+            val feed = db.recommendations(now=now).rows
+            assertEquals(setOf(c.id(),current.id(),dual.id()),feed.map { it.hit.id() }.toSet())
+            assertTrue(feed.first { it.hit.id() == dual.id() }.reason.contains("Озвучка: English"))
+            assertTrue(feed.first { it.hit.id() == current.id() }.reason.contains("Язык названия: English"))
+            assertEquals(setOf(c.id(),dual.id()),db.recommendations(current,listOf(a,b,c,d,e,dual),now).rows.map { it.hit.id() }.toSet())
         }
     }
 

@@ -2,7 +2,7 @@
 <resources>
     <string name="takeout_title">Import preferences from YouTube</string>
     <string name="takeout_settings_section">YouTube import</string>
-    <string name="takeout_explain">Google Takeout identifies interests on this device. Only aggregate topic weights and, with your consent, subscribed channel IDs and names are saved in the library. Watch history, search history, passwords and Google account data are not saved. The original ZIP stays in Downloads until you delete it.</string>
+    <string name="takeout_explain">Google Takeout identifies interests on this device. Only aggregate topic weights and, with your consent, subscribed channel IDs and names are saved in the library. Raw watch records, search history, passwords and Google account data are not saved. You can separately opt in to a protected index of previously watched videos. The original ZIP stays in Downloads until you delete it.</string>
     <string name="takeout_steps">1. Open Google Takeout: YouTube is preselected. Keep only YouTube data, including history, subscriptions and playlists; exclude uploaded videos. Choose ZIP. If history is not recognized, try JSON.\n2. Create the Google export and download the archive when it is ready.\n3. Return here and choose the downloaded ZIP, or share the ZIP to Stream Tube.</string>
     <string name="takeout_wait">Google may take several hours or even days to prepare your archive. Close this window and keep using Stream Tube. When the archive is ready, return to Settings → YouTube import. Google sign-in takes place only in your browser.</string>
     <string name="takeout_open_google">Open Google Takeout</string>
@@ -23,7 +23,7 @@
     <string name="takeout_modes">Apply to your recommendations</string>
     <string name="takeout_merge">Merge with my profile</string>
     <string name="takeout_replace">Replace automatically learned preferences</string>
-    <string name="takeout_merge_detail">Keeps the stronger weight for each topic. No event history is stored. Your manual settings are preserved.</string>
+    <string name="takeout_merge_detail">Keeps the stronger weight for each topic and merges opted-in watch indexes. Your manual settings are preserved.</string>
     <string name="takeout_replace_detail">Clears prior imported and automatically learned signals. Keeps manual interests, exclusions and your Stream Tube library.</string>
     <string name="takeout_confirm">Confirm import</string>
     <string name="takeout_cancel">Cancel</string>
@@ -52,4 +52,9 @@
     <string name="takeout_save_subscriptions">Save subscriptions (%1$d)</string>
     <string name="takeout_save_both">Save interests and subscriptions (%1$d)</string>
     <string name="takeout_save_interests_only">Save interests only</string>
+    <string name="takeout_exclude_watched">Avoid recommending previously watched YouTube videos (%1$d)</string>
+    <string name="takeout_watch_index_detail">Optional. Only protected ID fingerprints are stored on this device, without dates or titles. Remove them by removing the import. Archive entries do not establish viewing duration.</string>
+    <string name="takeout_save_with_index">Save profile and watch index</string>
+    <string name="takeout_save_with_index_and_subscriptions">Save profile, index and subscriptions (%1$d)</string>
+    <string name="takeout_watch_index_saved">Previously watched video index saved.</string>
 </resources>

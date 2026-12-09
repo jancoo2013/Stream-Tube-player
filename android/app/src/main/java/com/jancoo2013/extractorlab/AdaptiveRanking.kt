@@ -103,6 +103,7 @@ internal object AdaptiveRanking {
         topicByVideo: Map<String, String> = emptyMap(),
         topicSchedule: RecommendationModel.TopicSchedule = RecommendationModel.TopicSchedule(emptyMap(), 0),
         repeatIds: Set<String> = emptySet(),
+        home: RecommendationModel.HomeRankContext? = null,
     ): RankingBatch {
         require(pool.size <= MAX_POOL)
         require(now >= 0 && settings.limit in 0..MAX_RESULTS)
@@ -154,7 +155,8 @@ internal object AdaptiveRanking {
             if (!key.isNullOrBlank()) map[key] = count(map, key) + 1
         }
         while (remaining.isNotEmpty() && rows.size < settings.limit) {
-            val repeatSlot = (rows.size + 1) % 20 == 0 && remaining.any { it.candidate.id in repeatIds }
+            val repeatSlot = (home?.hasRepeatRoom() ?: ((rows.size + 1) % 20 == 0)) &&
+                remaining.any { it.candidate.id in repeatIds }
             val available = remaining.filter { (it.candidate.id in repeatIds) == repeatSlot }
             if (available.isEmpty()) break
             val topic = if (topicSchedule.active()) {
@@ -170,12 +172,13 @@ internal object AdaptiveRanking {
                 if (policy.eligible(c) == null) continue
                 val penalty = if (variant.diversity) {
                     val factor = 0.8 + 0.4 * explore
-                    factor * (0.075 * count(channels, c.channel).coerceAtMost(4) +
+                    factor * ((if (home == null) 0.075 * count(channels, c.channel).coerceAtMost(4) else 0.0) +
                         0.036 * count(topics, c.topic).coerceAtMost(5) +
                         0.022 * count(subtopics, c.subtopic).coerceAtMost(4) +
                         0.025 * count(families, c.sourceFamily).coerceAtMost(5) +
                         0.012 * count(formats, c.candidate.item().length()).coerceAtMost(4) +
-                        if (c.channel.isNotBlank() && rows.lastOrNull()?.candidate?.channel == c.channel) 0.06 else 0.0)
+                        if (home == null && c.channel.isNotBlank() && rows.lastOrNull()?.candidate?.channel == c.channel) 0.06 else 0.0) +
+                        (home?.channelPenalty(c.channel) ?: 0.0)
                 } else 0.0
                 val adjusted = row.score - penalty
                 if (adjusted > value) { best = i; value = adjusted }
@@ -184,7 +187,8 @@ internal object AdaptiveRanking {
             val chosen = remaining.removeAt(best).copy(adjustedScore = value)
             val c = chosen.candidate
             if (policy.eligible(c) == null) continue
-            topicSchedule.advance(topic)
+            topicSchedule.advance(topicByVideo[c.id].orEmpty())
+            home?.advance(c.channel, repeatSlot)
             rows.add(chosen)
             add(channels, c.channel); add(topics, c.topic); add(subtopics, c.subtopic)
             add(families, c.sourceFamily); add(formats, c.candidate.item().length())

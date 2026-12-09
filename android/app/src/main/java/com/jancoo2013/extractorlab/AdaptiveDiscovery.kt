@@ -8,6 +8,34 @@ internal object AdaptiveDiscovery {
         else -> null
     }
 
+    private fun lane(source: String): String = when (source.substringBefore(':')) {
+        "manual", "import-topic", "recent-topic", "topic" -> "topic"
+        else -> source.substringBefore(':')
+    }
+
+    /** Reuse a due cursor and spend the other turns on different discovery sources. */
+    fun replenish(preferred: List<String>, cursors: Set<String>, attempts: Map<String, Long>,
+                  budget: Int): List<String> {
+        val remaining = preferred.distinct().toMutableList()
+        val served = hashSetOf<String>()
+        return buildList {
+            repeat(budget) { turn ->
+                if (remaining.isEmpty()) return@buildList
+                val next = (if (turn == 0) remaining.firstOrNull { it in cursors } else null)
+                    ?: remaining.filterNot { lane(it) in served }.distinctBy(::lane)
+                        .minByOrNull { attempts[lane(it)] ?: Long.MIN_VALUE }
+                    ?: remaining.first()
+                remaining.remove(next)
+                served += lane(next)
+                add(next)
+            }
+        }
+    }
+
+    fun laneAttempts(attempts: Map<String, Long>): Map<String, Long> =
+        attempts.entries.groupBy { lane(it.key).let { key -> if (key == "semantic-cache") "semantic" else key } }
+            .mapValues { (_, entries) -> entries.maxOf { it.value } }
+
     // Age since the last attempt provides starvation resistance without a fixed
     // topic quota. Scarcity modestly accelerates replenishment of thin pools.
     // All sources of the same topic share one priority, including language variants.

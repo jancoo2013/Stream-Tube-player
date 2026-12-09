@@ -75,6 +75,7 @@ internal fun TakeoutDialog(viewModel: TakeoutViewModel, chooseFile: () -> Unit, 
                     is TakeoutUi.Review -> {
                         val preview = current.preview
                         val subscriptions = preview.subscriptions.size
+                        var excludeWatches by remember(preview) { mutableStateOf(false) }
                         if (subscriptions > 0) {
                             Text(stringResource(R.string.takeout_import_subscriptions, subscriptions),
                                 style = MaterialTheme.typography.titleMedium)
@@ -103,19 +104,34 @@ internal fun TakeoutDialog(viewModel: TakeoutViewModel, chooseFile: () -> Unit, 
                             Text(stringResource(if (mode == TakeoutMode.MERGE) R.string.takeout_merge_detail
                                 else R.string.takeout_replace_detail), style = MaterialTheme.typography.bodySmall)
                         }
+                        if (preview.watchIds.size > 0) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = excludeWatches, onCheckedChange = { excludeWatches = it })
+                                Column(Modifier.weight(1f)) {
+                                    Text(stringResource(R.string.takeout_exclude_watched, preview.watchIds.size))
+                                    Text(stringResource(R.string.takeout_watch_index_detail), style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
                         if (current.issue != null) TakeoutError(current.issue.message)
                         if (subscriptions > 0) {
                             // The explicit button label is the user's consent. No hidden opt-in.
-                            Button(onClick = { viewModel.confirm(mode, true) }) {
-                                Text(stringResource(if (preview.topics.isEmpty()) R.string.takeout_save_subscriptions
-                                    else R.string.takeout_save_both, subscriptions))
+                            Button(onClick = { viewModel.confirm(mode, true, excludeWatches) }) {
+                                Text(stringResource(when {
+                                    excludeWatches -> R.string.takeout_save_with_index_and_subscriptions
+                                    preview.topics.isEmpty() -> R.string.takeout_save_subscriptions
+                                    else -> R.string.takeout_save_both
+                                }, subscriptions))
                             }
-                            if (preview.topics.isNotEmpty()) OutlinedButton(onClick = { viewModel.confirm(mode, false) }) {
-                                Text(stringResource(R.string.takeout_save_interests_only))
+                            if (preview.canConfirm(false, excludeWatches)) OutlinedButton(
+                                onClick = { viewModel.confirm(mode, false, excludeWatches) }) {
+                                Text(stringResource(if (excludeWatches) R.string.takeout_save_with_index
+                                    else R.string.takeout_save_interests_only))
                             }
-                        } else if (preview.canConfirm(false)) {
-                            Button(onClick = { viewModel.confirm(mode, false) }) {
-                                Text(stringResource(R.string.takeout_save_interests_only))
+                        } else if (preview.canConfirm(false, excludeWatches)) {
+                            Button(onClick = { viewModel.confirm(mode, false, excludeWatches) }) {
+                                Text(stringResource(if (excludeWatches) R.string.takeout_save_with_index
+                                    else R.string.takeout_save_interests_only))
                             }
                         } else {
                             Text(stringResource(R.string.takeout_empty))
@@ -139,6 +155,7 @@ internal fun TakeoutDialog(viewModel: TakeoutViewModel, chooseFile: () -> Unit, 
                     }
                     is TakeoutUi.Imported -> {
                         current.subscriptionsAdded?.let { Text(stringResource(R.string.takeout_subscriptions_added, it)) }
+                        if (current.importedWatchIndex) Text(stringResource(R.string.takeout_watch_index_saved))
                         if (current.importedTopics) Text(stringResource(when {
                             !current.changed -> R.string.takeout_no_change
                             !current.active -> R.string.takeout_saved_inactive

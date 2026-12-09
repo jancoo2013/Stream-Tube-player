@@ -141,32 +141,33 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
         partial = false
         refreshMessage = ""
         try {
-            val before = if (manual) previousPage.toList() else library.read {
-                recommendations().rows.take(HOME_REFRESH_PAGE).map { it.hit.id() }
-            }
-            var result = refreshRecommendations(library, manual, importRevision = importRevision)
-            // Automatic refresh on re-entry retains the existing session, unlike an explicit refresh.
+            val before = if (manual) previousPage.toSet() else emptySet()
             val old = session.capture?.takeIf { !manual && it.refresh == refresh && it.policy == currentPolicy }
+            var result = RefreshOutcome(0, 0)
             var refreshed = readFeed(old)
-            // Preserve the existing bounded explicit-refresh novelty retry.
-            if (manual && result.requests > 0 && result.failures < result.requests &&
-                refreshed.feed.rows.count { it.hit.id() !in before } < HOME_REFRESH_PAGE &&
-                library.recPolicy.value == currentPolicy) {
-                val extra = refreshRecommendations(library, true)
-                result = RefreshOutcome(result.requests + extra.requests, result.failures + extra.failures)
-                refreshed = readFeed()
+            val exposed = before + recentRefreshIds
+            if (!manual || homeRefreshNovelty(before, refreshed.feed.rows).replacements < HOME_REFRESH_PAGE) {
+                result = refreshRecommendations(library, manual, importRevision = importRevision,
+                    exposedIds = if (manual) exposed else emptySet())
+                refreshed = readFeed(old)
+                if (manual && result.requests > result.failures &&
+                    homeRefreshNovelty(before, refreshed.feed.rows).replacements < HOME_REFRESH_PAGE &&
+                    library.recPolicy.value == currentPolicy) {
+                    val extra = refreshRecommendations(library, true, exposedIds = exposed)
+                    result = RefreshOutcome(result.requests + extra.requests, result.failures + extra.failures)
+                    refreshed = readFeed()
+                }
             }
             if (!refreshed.current(library) || refreshed.policy != currentPolicy || refreshed.refresh != refresh)
                 return@LaunchedEffect
             session.capture = refreshed
-            val after = refreshed.feed.rows.take(HOME_REFRESH_PAGE).map { it.hit.id() }
-            val changed = after.count { it !in before }
+            val (changed, target) = homeRefreshNovelty(before, refreshed.feed.rows)
             partial = result.failures > 0
             refreshMessage = when {
                 manual && changed == 0 -> "Других подходящих видео пока нет. Состав ленты не изменился."
-                manual && result.requests == 0 -> "Других роликов в начале ленты: ${changed} из ${after.size} (из сохранённого каталога)."
-                manual && result.failures == result.requests -> "Источники недоступны. Других роликов из каталога: ${changed} из ${after.size}."
-                manual -> "Других роликов в начале ленты: ${changed} из ${after.size}." +
+                manual && result.requests == 0 -> "Других роликов в начале ленты: $changed из $target (из сохранённого каталога)."
+                manual && result.failures == result.requests -> "Источники недоступны. Других роликов из каталога: $changed из $target."
+                manual -> "Других роликов в начале ленты: $changed из $target." +
                     if (result.failures > 0) " Часть источников недоступна." else ""
                 result.requests == 0 -> ""
                 result.failures == result.requests -> "Не удалось получить новые видео. Показаны сохранённые рекомендации."
@@ -211,7 +212,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
                 var page = readFeed(old, append = true)
                 var added = page.feed.rows.count { it.hit.id() !in old.seenIds }
                 if (added == 0 && page.current(library)) {
-                    refreshRecommendations(library, manual = false, continuation = true)
+                    refreshRecommendations(library, manual = false, continuation = true, exposedIds = old.seenIds)
                     page = readFeed(old, append = true)
                     added = page.feed.rows.count { it.hit.id() !in old.seenIds }
                 }
@@ -261,6 +262,9 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
             if(loading || status==FeedStatus.LOADING) LinearProgressIndicator(Modifier.fillMaxWidth())
             if(refreshMessage.isNotEmpty()) Text(refreshMessage,style=MaterialTheme.typography.bodySmall)
             else if(status==FeedStatus.PARTIAL || status==FeedStatus.OFFLINE_EMPTY) Text("Часть источников недоступна. Сохранённые видео доступны.")
+            if(home?.importedWatchIndexUnavailable == true)
+                Text("Индекс просмотров YouTube недоступен. Повторно импортируй историю после удаления старого импорта.",
+                    style=MaterialTheme.typography.bodySmall)
             if(!online) Text("Обновление временно недоступно.",style=MaterialTheme.typography.bodySmall)
         }
         if(home!=null) {

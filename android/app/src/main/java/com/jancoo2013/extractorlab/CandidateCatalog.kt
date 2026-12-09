@@ -2,9 +2,9 @@ package com.jancoo2013.extractorlab
 
 // Bounds apply to source-video associations, not to distinct videos. A video may
 // legitimately belong to multiple sources; eligibility is checked before deduplication.
-internal const val REC_CATALOG_MAX_ROWS = 1200
+internal const val REC_CATALOG_MAX_ROWS = 1800
 internal const val REC_CATALOG_SOURCE_LIMIT = 40
-internal const val REC_CATALOG_PAGED_SOURCE_LIMIT = 120
+internal const val REC_CATALOG_PAGED_SOURCE_LIMIT = 160
 internal const val REC_CATALOG_TTL_DAYS = 14L
 
 internal data class CatalogAssociation(val rowId: Long, val source: String)
@@ -27,7 +27,7 @@ internal object CandidateCatalogRetention {
     }
 
     private fun family(source: String): String = when (val name = source.substringBefore(':')) {
-        "public", "manual", "import-topic", "recent-topic", "topic", "channel", "related" -> name
+        "public", "manual", "import-topic", "recent-topic", "topic", "channel", "related", "semantic-cache" -> name
         else -> "other"
     }
 

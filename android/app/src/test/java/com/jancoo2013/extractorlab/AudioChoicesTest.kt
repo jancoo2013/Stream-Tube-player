@@ -37,5 +37,11 @@ class AudioChoicesTest {
         assertEquals("ru", AudioChoices.best(AudioChoices.evidence(listOf(en,ru)),policy))
         assertNull(AudioChoices.evidence(listOf(LabProvider.Candidate("360p","video",null))))
         assertEquals("ru", ContentLanguages.infer("Русский заголовок",null))
+        val englishOnly = LearningPolicy(true,true,.2,0,listOf("en"))
+        assertEquals("ru", AudioChoices.recommendationLanguage("The English title", "audio:ru", englishOnly))
+        assertEquals("en", AudioChoices.recommendationLanguage("Русский заголовок", "audio:ru,en", englishOnly))
+        assertEquals("en", AudioChoices.recommendationLanguage("The English title", "audio:und,mul,zxx", englishOnly))
+        assertNull(AudioChoices.recommendationLanguage("12345", null, englishOnly))
+        assertEquals("he", AudioChoices.best("audio:iw-IL", LearningPolicy(true,true,.2,0,listOf("he"))))
     }
 }

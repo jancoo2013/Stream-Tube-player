@@ -44,7 +44,7 @@ internal class Rec06Admission(private val captured: Rec06AdmissionSnapshot) {
 
     private fun languageAllowed(language: String?): Boolean {
         val code = language?.let(::semanticLanguageCode)?.takeIf { it.isNotBlank() && it !in setOf("und", "mul", "zxx") }
-        // Candidate language now means the inferred title language, not spoken audio.
+        // Candidate admission uses known spoken language first, then the title fallback.
         // A selected language still requires a matching code; unknown remains ineligible.
         return semantic?.languageAllowed(code) == true
     }

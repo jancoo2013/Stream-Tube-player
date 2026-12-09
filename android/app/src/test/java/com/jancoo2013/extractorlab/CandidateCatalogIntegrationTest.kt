@@ -20,17 +20,18 @@ class CandidateCatalogIntegrationTest {
     @Test fun expandedCatalogPersistsAndKeepsPublicSourceAcrossPersonalChurn() {
         val name = "rec05a-expanded.db"
         context.deleteDatabase(name)
+        val relatedSources = REC_CATALOG_MAX_ROWS / REC_CATALOG_SOURCE_LIMIT + 3
         LibraryDb(context, name).use { db ->
             db.transaction {
                 db.writeCache("public:overview", (1..40).map(::hit), now)
-                for (source in 1..33) {
+                for (source in 1..relatedSources) {
                     db.writeCache("related:$source", (1..40).map { hit(source * 100 + it) }, now + source)
                 }
             }
             assertEquals(REC_CATALOG_MAX_ROWS, db.rows("SELECT count(*) FROM rec_cache") { it.getInt(0) }.single())
             assertEquals(40, db.rows("SELECT count(*) FROM rec_cache WHERE source='public:overview'") { it.getInt(0) }.single())
-            assertEquals(34, db.rows("SELECT count(DISTINCT source) FROM rec_cache") { it.getInt(0) }.single())
-            val snapshot = db.recommendations(now = now + 33)
+            assertEquals(relatedSources + 1, db.rows("SELECT count(DISTINCT source) FROM rec_cache") { it.getInt(0) }.single())
+            val snapshot = db.recommendations(now = now + relatedSources)
             assertEquals(REC_CATALOG_MAX_ROWS, snapshot.cached)
             assertTrue(snapshot.rows.all { it.hit.id().toLong() in 1L..40L })
             assertTrue(snapshot.rows.isNotEmpty())

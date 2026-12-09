@@ -6,53 +6,87 @@ import java.util.regex.*;
 
 /** Pure JVM model. All timestamps come from the caller. */
 final class RecommendationModel {
-    /**
-     * One randomly phased recurring slot sequence per topic, merged in virtual time.
-     * A consumed slot moves that topic by one stride. Even a low weight therefore
-     * gets recurring turns while it still has candidates. Square roots temper the
-     * difference between weights without discarding positive interests.
-     */
+    /** Weighted draws with a soft increase after an unusually long absence. */
     static final class TopicSchedule {
-        private final Map<String, Double> strides = new HashMap<>();
-        private final Map<String, Double> nextSlots = new HashMap<>();
+        private final Map<String, Double> weights = new TreeMap<>();
+        private final Map<String, Integer> last = new HashMap<>();
+        private final Random random;
+        private int position;
 
         TopicSchedule(Map<String, Double> weights, long seed) {
-            Random random = new Random(seed);
-            double total = 0.0;
-            for (String topic : new TreeSet<>(weights.keySet())) {
-                double weight = weights.get(topic);
-                if (topic.isEmpty() || !Double.isFinite(weight) || weight <= 0) continue;
-                double rate = Math.sqrt(weight);
-                add(topic, rate, random);
-                total += rate;
+            random = new Random(seed);
+            weights.forEach((topic, weight) -> {
+                if (!topic.isEmpty() && Double.isFinite(weight) && weight > 0) this.weights.put(topic, weight);
+            });
+            if (!this.weights.isEmpty()) {
+                double total = this.weights.values().stream().mapToDouble(Double::doubleValue).sum();
+                this.weights.put("", total / (4 * this.weights.size()));
             }
-            // Unclassified videos still compete, with a lower rate than an average interest.
-            if (!strides.isEmpty()) add("", total / (2 * strides.size()), random);
         }
 
-        private void add(String topic, double rate, Random random) {
-            double stride = 1 / rate;
-            strides.put(topic, stride);
-            nextSlots.put(topic, random.nextDouble() * stride);
-        }
-
-        boolean active() { return !strides.isEmpty(); }
+        boolean active() { return !weights.isEmpty(); }
 
         String next(Collection<String> available) {
-            String best = null;
+            double total = 0;
+            for (String topic : available) total += weights.getOrDefault(topic, 0.0);
+            if (total == 0) return null;
+            // Exponential races sample proportionally and make draws independent of hash iteration order.
+            String first = null;
             double earliest = Double.POSITIVE_INFINITY;
-            for (String topic : available) {
-                double slot = nextSlots.getOrDefault(topic, Double.POSITIVE_INFINITY);
-                if (slot < earliest || (best != null && slot == earliest && topic.compareTo(best) < 0)) {
-                    best = topic;
-                    earliest = slot;
+            for (var entry : weights.entrySet()) {
+                String topic = entry.getKey();
+                if (!available.contains(topic)) continue;
+                double weight = entry.getValue();
+                int gap = position - last.getOrDefault(topic, 0);
+                double pressure = topic.isEmpty() ? 0 : Math.max(0, gap * weight / total - 2);
+                double arrival = -Math.log1p(-random.nextDouble()) / (weight * (1 + Math.min(3, pressure)));
+                if (arrival < earliest) {
+                    first = topic;
+                    earliest = arrival;
                 }
             }
-            return best;
+            return first;
         }
 
         void advance(String topic) {
-            if (topic != null) nextSlots.merge(topic, strides.get(topic), Double::sum);
+            position++;
+            if (topic != null) last.put(topic, position);
+        }
+    }
+
+    /** Ranking context from already admitted cards, shared by both home rankers. */
+    static final class HomeRankContext {
+        private static final int WINDOW = 12;
+        private final ArrayDeque<String> recentChannels = new ArrayDeque<>();
+        private final Map<String, Integer> channels = new HashMap<>();
+        private int total;
+        private int repeats;
+
+        HomeRankContext(List<String> prefixChannels, int total, int repeats) {
+            this.total = total;
+            this.repeats = repeats;
+            prefixChannels.stream().skip(Math.max(0, prefixChannels.size() - WINDOW)).forEach(this::remember);
+        }
+
+        boolean hasRepeatRoom() { return repeats < (total + 1) / 20; }
+
+        double channelPenalty(String channel) {
+            if (channel.isEmpty()) return 0;
+            return 0.14 * Math.min(4, channels.getOrDefault(channel, 0)) +
+                (channel.equals(recentChannels.peekLast()) ? 0.12 : 0);
+        }
+
+        void advance(String channel, boolean repeat) {
+            total++;
+            if (repeat) repeats++;
+            remember(channel);
+        }
+
+        private void remember(String channel) {
+            recentChannels.addLast(channel);
+            channels.merge(channel, 1, Integer::sum);
+            if (recentChannels.size() > WINDOW)
+                channels.computeIfPresent(recentChannels.removeFirst(), (key, count) -> count == 1 ? null : count - 1);
         }
     }
 
@@ -234,6 +268,14 @@ final class RecommendationModel {
             Set<String> dismissed, Set<String> blocked, long now, double explore, int limit,
             Map<String,Double> languagePriority, Map<String,Integer> languageRanks, Map<String,Double> manualPriority,
             Map<String,String> topicByVideo, TopicSchedule topicSchedule, Set<String> repeatIds) {
+        return select(pool,p,context,personal,dismissed,blocked,now,explore,limit,languagePriority,
+                languageRanks,manualPriority,topicByVideo,topicSchedule,repeatIds,null);
+    }
+
+    static Selection select(List<Candidate> pool, Profile p, Item context, boolean personal,
+            Set<String> dismissed, Set<String> blocked, long now, double explore, int limit,
+            Map<String,Double> languagePriority, Map<String,Integer> languageRanks, Map<String,Double> manualPriority,
+            Map<String,String> topicByVideo, TopicSchedule topicSchedule, Set<String> repeatIds, HomeRankContext home) {
         List<Score> remaining = new ArrayList<>();
         Set<String> ids = new HashSet<>();
         int excluded = 0, duplicates = 0;
@@ -259,7 +301,7 @@ final class RecommendationModel {
         while (!remaining.isEmpty() && selected.size() < Math.min(MAX_RESULTS,limit)) {
             int n = selected.size();
             // One repeat slot per twenty rows; when unavailable use a fresh video.
-            boolean repeatSlot = (n+1)%20 == 0 && remaining.stream()
+            boolean repeatSlot = (home == null ? (n+1)%20 == 0 : home.hasRepeatRoom()) && remaining.stream()
                     .anyMatch(s -> repeatIds.contains(s.candidate.item.id));
             List<Score> available = new ArrayList<>();
             for (Score s : remaining) if (repeatIds.contains(s.candidate.item.id) == repeatSlot) available.add(s);
@@ -291,16 +333,19 @@ final class RecommendationModel {
                 if (topic != null && !topic.equals(topicByVideo.getOrDefault(v.id,""))) continue;
                 if(targetRank >= 0 && languageRanks.getOrDefault(v.id,Integer.MAX_VALUE) != targetRank) continue;
                 int count = v.channel.isEmpty() ? 0 : counts.getOrDefault(v.channel,0);
-                double adjusted = s.total - (.12 + .35*explore)*Math.min(count,4)
+                double channelPenalty = home == null ? (.12 + .35*explore)*Math.min(count,4) :
+                    home.channelPenalty(v.channel);
+                double adjusted = s.total - channelPenalty
                     - (.19 + .35*explore)*overlap.getOrDefault(v.id,0.);
                 if (slot && !s.candidate.seen && count == 0 && p.affinity("c:" + v.channel) < .25) adjusted += .14;
                 if (adjusted > maximum) { maximum = adjusted; best = s; }
             }
-            topicSchedule.advance(topic);
+            topicSchedule.advance(topicByVideo.getOrDefault(best.candidate.item.id, ""));
             selected.add(best);
             remaining.remove(best);
             Item chosen = best.candidate.item;
             counts.merge(chosen.channel,1,Integer::sum);
+            if (home != null) home.advance(chosen.channel, repeatSlot);
             if(targetRank>=0) languageCounts.merge(targetRank,1,Integer::sum);
             for (var it = remaining.iterator(); it.hasNext();) {
                 Item other = it.next().candidate.item;

@@ -14,17 +14,22 @@ internal fun rememberRefreshedIds(history: List<String>, displayed: List<String>
  * Every tier runs the original admission and ranking pipeline.
  */
 internal fun LibraryDb.homeRefreshRecommendations(previous: Set<String>, recent: Set<String>,
-        now: Long = System.currentTimeMillis()): FeedSnapshot {
-    if (previous.isEmpty() && recent.isEmpty()) return recommendations(now = now)
-    val fresh = recommendations(now = now, previousPage = previous,
+        now: Long = System.currentTimeMillis(), seed: Long = 0): FeedSnapshot {
+    if (previous.isEmpty() && recent.isEmpty()) return recommendations(now = now, homeSeed = seed)
+    val fresh = recommendations(now = now, previousPage = previous, homeSeed = seed,
         refreshExcludedIds = previous + recent)
     if (fresh.rows.size >= HOME_REFRESH_PAGE) return fresh
     val different = if ((recent - previous).isEmpty()) fresh else {
-        val relaxed = recommendations(now = now, previousPage = previous,
+        val relaxed = recommendations(now = now, previousPage = previous, homeSeed = seed,
             refreshExcludedIds = previous)
         relaxed.copy(rows = mergeRepeatLimitedRows(fresh.rows + relaxed.rows))
     }
     if (different.rows.size >= HOME_REFRESH_PAGE) return different
-    val fallback = recommendations(now = now, previousPage = previous)
+    val fallback = recommendations(now = now, previousPage = previous, homeSeed = seed)
     return fallback.copy(rows = mergeRepeatLimitedRows(different.rows + fallback.rows))
 }
+
+internal data class HomeRefreshNovelty(val replacements: Int, val target: Int)
+
+internal fun homeRefreshNovelty(previous: Set<String>, rows: List<RecRow>): HomeRefreshNovelty =
+    HomeRefreshNovelty(rows.take(HOME_REFRESH_PAGE).count { it.hit.id() !in previous }, HOME_REFRESH_PAGE)

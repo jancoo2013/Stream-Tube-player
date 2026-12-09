@@ -33,8 +33,14 @@ internal object RecentTopicPreferences {
                 mass.merge(topic, strength * (match / total), Double::plus)
             }
         }
-        return base + mass.mapValues { (topic, value) ->
-            (base[topic] ?: 0.0) + MAX_BOOST * (1 - exp(-value))
+        val boosts = mass.mapValues { (topic, value) ->
+            minOf(MAX_BOOST, base[topic]?.times(0.5) ?: MAX_BOOST) * (1 - exp(-value))
+        }
+        val emerging = boosts.filterKeys { it !in base }.values.sum()
+        val emergingScale = if (base.isEmpty() || emerging == 0.0) 1.0
+            else minOf(1.0, base.values.sum() * 0.30 / emerging)
+        return base + boosts.mapValues { (topic, boost) ->
+            base[topic]?.plus(boost) ?: boost * emergingScale
         }
     }
 }

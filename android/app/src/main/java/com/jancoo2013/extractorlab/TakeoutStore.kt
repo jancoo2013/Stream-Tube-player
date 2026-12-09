@@ -5,22 +5,27 @@ internal enum class TakeoutMode { MERGE, REPLACE_LEARNED }
 
 /**
  * Store aggregate topic weights and, only with explicit consent, public channel
- * IDs and names in the ordinary subscription library. Never persist imported
- * watch/search records, video IDs, credentials or historical timestamps.
+ * IDs and names in the ordinary subscription library. With separate opt-in, keep
+ * keyed watch membership fingerprints, never raw watch/search records, video IDs,
+ * credentials or historical timestamps.
  */
-internal fun LibraryDb.hasTakeout() = rows("SELECT 1 FROM rec_import_topics LIMIT 1") { true }.isNotEmpty()
+internal fun LibraryDb.hasTakeout() =
+    rows("SELECT 1 FROM rec_import_topics LIMIT 1") { true }.isNotEmpty() ||
+        rows("SELECT 1 FROM rec_import_watch LIMIT 1") { true }.isNotEmpty()
 
 /** Runs inside the Library FIFO transaction; manual interest settings are untouched. */
 internal fun LibraryDb.applyTakeout(preview: TakeoutPreview, mode: TakeoutMode,
-    importSubscriptions: Boolean = false): Int {
+    importSubscriptions: Boolean = false, excludeImportedWatches: Boolean = false): Int {
     val topics = preview.topics
     val channels = if (importSubscriptions) preview.subscriptions.filter { NetworkPolicy.validChannelId(it.id) } else emptyList()
-    if (topics.isEmpty() && channels.isEmpty()) throw TakeoutException(TakeoutIssue.EMPTY)
+    if (topics.isEmpty() && channels.isEmpty() && !(excludeImportedWatches && preview.watchIds.size > 0))
+        throw TakeoutException(TakeoutIssue.EMPTY)
     val knownTopics = ManualInterests.importTopicIds(-1).toSet()
     val changesBefore = rows("SELECT total_changes()") { it.getLong(0) }.single()
     if (topics.isNotEmpty() && mode == TakeoutMode.REPLACE_LEARNED) {
         advanceEpoch()
         execute("DELETE FROM rec_import_topics")
+        clearImportedWatchIndex()
         replaceLearnedEvidence()
     }
     for ((topic, weight) in topics) {
@@ -32,6 +37,7 @@ internal fun LibraryDb.applyTakeout(preview: TakeoutPreview, mode: TakeoutMode,
             WHERE excluded.recent>rec_import_topics.recent OR excluded.long_term>rec_import_topics.long_term""",
             topic, weight.recent.coerceIn(0.0,4.0), weight.longTerm.coerceIn(0.0,6.0))
     }
+    if (excludeImportedWatches) mergeImportedWatchIndex(preview.watchIds)
     if (rows("SELECT total_changes()") { it.getLong(0) }.single() != changesBefore) takeoutChanged()
     val before = rows("SELECT count(*) FROM subscriptions") { it.getInt(0) }.single()
     for (channel in channels.distinctBy { it.id }) {
@@ -43,10 +49,12 @@ internal fun LibraryDb.applyTakeout(preview: TakeoutPreview, mode: TakeoutMode,
 
 internal fun LibraryDb.removeTakeout() {
     execute("DELETE FROM rec_import_topics")
+    clearImportedWatchIndex()
     takeoutChanged()
 }
 
 private fun LibraryDb.takeoutChanged() {
+    invalidateImportedWatchIndex()
     execute("""INSERT INTO settings VALUES('rec.takeoutRevision','1')
         ON CONFLICT(name) DO UPDATE SET value=CAST(value AS INTEGER)+1""")
     execute("DELETE FROM rec_cache WHERE source GLOB 'import-*'")
@@ -54,7 +62,7 @@ private fun LibraryDb.takeoutChanged() {
     pruneUnusedVideos()
 }
 
-/** No event-level Takeout data is available after import. */
+/** No raw event-level Takeout data is available after import. */
 internal fun LibraryDb.calculateImportedSignals(): ImportedSignals {
     val categories = rows("SELECT topic,recent,long_term FROM rec_import_topics ORDER BY topic") { c ->
         c.getString(0) to ImportedWeight(c.getDouble(1), c.getDouble(2))

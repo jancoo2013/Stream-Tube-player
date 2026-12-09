@@ -93,6 +93,37 @@ class RepeatRecommendationsTest {
         }
     }
 
+    @Test fun nextTenCardsUseTheGlobalRepeatBudgetAndKeepEvictedPrefix() {
+        val context = RuntimeEnvironment.getApplication()
+        for (engine in listOf(false, true)) {
+            val name = "rec10-repeat-prefix-$engine.db"
+            context.deleteDatabase(name)
+            LibraryDb(context, name).use { db ->
+                db.recSetting("languages", "en")
+                db.recSetting("engine2", engine.toString())
+                val epoch = db.policy().epoch
+                val initial = (1..58).map(::hit)
+                initial.chunked(30).forEachIndexed { index, batch -> db.writeCache("public:initial$index", batch, now) }
+                val prefix = db.recommendations(now = now).rows
+                assertEquals(58, prefix.size)
+                db.execute("DELETE FROM rec_cache")
+                val repeated = hit(100)
+                db.watched(repeated, now)
+                db.saveViewing(repeated, view("first", epoch), now)
+                db.saveViewing(repeated, view("second", epoch), now + 1)
+                db.writeCache("public:next", (60..70).map(::hit) + repeated, now + 1)
+                val oldIds = prefix.map { it.hit.id() }
+                val extended = db.recommendations(now = now + 2, retainedHomeRows = prefix,
+                    homeSeenIds = oldIds.toSet(), homeAppendLimit = 10).rows
+                assertEquals(68, extended.size)
+                assertEquals(oldIds, extended.take(58).map { it.hit.id() })
+                assertEquals(repeated.id(), extended[58].hit.id()) // Unused earlier slots remain available.
+                assertEquals(68, extended.map { it.hit.id() }.toSet().size)
+                assertTrue(extended.indices.all { end -> extended.take(end + 1).count { it.repeatWatch } * 20 <= end + 1 })
+            }
+        }
+    }
+
     @Test fun homeRepeatShareAndSingleExclusionInBothEngines() {
         val context = RuntimeEnvironment.getApplication()
         for (engine in listOf(false,true)) {

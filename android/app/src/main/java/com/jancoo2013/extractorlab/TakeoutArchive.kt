@@ -30,11 +30,13 @@ internal data class TakeoutPreview(
     val unsupportedFiles: Int,
     val topics: Map<String, ImportedWeight>,
     val subscriptions: List<TakeoutSubscription> = emptyList(),
+    val watchIds: ImportedWatchIds = ImportedWatchIds(),
 )
 internal data class TakeoutSubscription(val id: String, val name: String?)
 
-internal fun TakeoutPreview.canConfirm(importSubscriptions: Boolean): Boolean =
-    topics.isNotEmpty() || (importSubscriptions && subscriptions.isNotEmpty())
+internal fun TakeoutPreview.canConfirm(importSubscriptions: Boolean, excludeImportedWatches: Boolean = false): Boolean =
+    topics.isNotEmpty() || (importSubscriptions && subscriptions.isNotEmpty()) ||
+        (excludeImportedWatches && watchIds.size > 0)
 internal enum class TakeoutIssue { UNSUPPORTED, EMPTY, INVALID, LIMIT, READ }
 internal class TakeoutException(val issue: TakeoutIssue) : IOException()
 internal const val TAKEOUT_EVENT_LIMIT = 150_000
@@ -121,7 +123,10 @@ internal object TakeoutArchive {
         }
         val subscriptions = events.values.asSequence().filter { it.kind == TakeoutKind.SUBSCRIPTION }
             .mapNotNull { event -> event.channel?.let { TakeoutSubscription(it, event.subscriptionName) } }.toList()
-        return TakeoutPreview(counts, skipped, unsupported, accumulator.build().topics, subscriptions)
+        val watchIds = events.values.asSequence().filter { it.kind == TakeoutKind.WATCH }
+            .mapNotNull { it.video?.takeIf(NetworkPolicy::validId) }.toSet()
+        checkpoint()
+        return TakeoutPreview(counts, skipped, unsupported, accumulator.build().topics, subscriptions, ImportedWatchIds(watchIds))
     }
 
     private fun readZip(

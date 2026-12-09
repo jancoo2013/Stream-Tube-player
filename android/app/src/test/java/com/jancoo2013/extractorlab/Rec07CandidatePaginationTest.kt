@@ -75,7 +75,7 @@ class Rec07CandidatePaginationTest {
         val library = Library(context, name)
         val token = Page("continuation")
         val cursors = mutableListOf<Page?>()
-        repeat(4) { step ->
+        repeat(5) { step ->
             val outcome = refreshRecommendations(library, true, { now + step * 11_000L },
                 fetchPage = { _, cursor ->
                     cursors.add(cursor)
@@ -83,16 +83,17 @@ class Rec07CandidatePaginationTest {
                         0 -> page(1..40, token)
                         1 -> page(35..74)
                         2 -> page(70..109, token)
-                        else -> page(110..149)
+                        3 -> page(110..149)
+                        else -> page(150..189)
                     }
                 })
             assertEquals(RefreshOutcome(1, 0), outcome)
         }
-        assertEquals(listOf(null, token, null, token), cursors)
+        assertEquals(listOf(null, token, null, token, null), cursors)
         val ids = library.read { rows("SELECT video_id FROM rec_cache") { it.getString(0) } }
         assertEquals(REC_CATALOG_PAGED_SOURCE_LIMIT, ids.size)
         assertEquals(ids.size, ids.toSet().size)
-        assertTrue(hit(149).id() in ids)
+        assertTrue(hit(189).id() in ids)
         assertTrue(hit(74).id() in ids)
     }
 

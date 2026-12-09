@@ -170,7 +170,8 @@ internal fun LibraryDb.learned(now: Long, enabled: Boolean, takeoutRevision: Lon
             "query" -> .65
             else -> .12
         }
-        if (id.isNotEmpty() && (kind=="watch" || kind=="legacy")) {
+        if (id.isNotEmpty() && (kind == "legacy" ||
+                (kind == "watch" && RecentTopicPreferences.meaningful(c.getLong(4), c.getLong(5))))) {
             seen.remove(id)
             seen.add(id)
         }
@@ -185,9 +186,10 @@ internal fun LibraryDb.learned(now: Long, enabled: Boolean, takeoutRevision: Lon
                 else -> false
             }) {
             val languageAllowed = if (recentTopicPolicy.engine2Active())
-                recentTopicPolicy.admitsRecommendationLanguage(ContentLanguages.recommendationTitle(c.getString(7)))
-            else ContentLanguages.allowed(ContentLanguages.infer(c.getString(7),c.getString(10),c.getString(9)),
-                recentTopicPolicy)
+                recentTopicPolicy.admitsRecommendationLanguage(
+                    AudioChoices.recommendationLanguage(c.getString(7), c.getString(10), recentTopicPolicy))
+            else ContentLanguages.allowed(AudioChoices.best(c.getString(10), recentTopicPolicy)
+                ?: ContentLanguages.infer(c.getString(7),c.getString(10),c.getString(9)), recentTopicPolicy)
             if (languageAllowed) recentTopicEvidence += observation
         }
         if (id.isNotEmpty()) {
@@ -206,12 +208,19 @@ internal fun LibraryDb.learned(now: Long, enabled: Boolean, takeoutRevision: Lon
         if (includeTopicSuggestions) ManualInterests.suggested(evidence, now) else emptyList(), recentTopicEvidence)
 }
 
-internal fun LibraryDb.writeCache(source: String, hits: List<LabProvider.Hit>, now: Long, append: Boolean = false) {
+internal fun LibraryDb.writeCache(source: String, hits: List<LabProvider.Hit>, now: Long,
+                                  append: Boolean = false, deprioritizedIds: Set<String> = emptySet()) {
     if (hits.isEmpty()) return
     if (!append) execute("DELETE FROM rec_cache WHERE source=?",source)
-    hits.distinctBy { it.id() }.take(REC_CATALOG_SOURCE_LIMIT).forEach {
+    // When replenishing a feed, give the bounded catalog room for new IDs.
+    // Older exposures remain eligible on a later session or as refresh fallback.
+    val unique = hits.distinctBy { it.id() }
+    val ordered = if (deprioritizedIds.isEmpty()) unique else unique.sortedBy { it.id() in deprioritizedIds }
+    ordered.take(REC_CATALOG_SOURCE_LIMIT).forEach {
         contentMetadata(it)
-        execute("INSERT OR REPLACE INTO rec_cache VALUES(?,?,?)",source,it.id(),now)
+        if (append && it.id() in deprioritizedIds)
+            execute("INSERT OR IGNORE INTO rec_cache VALUES(?,?,?)", source, it.id(), now)
+        else execute("INSERT OR REPLACE INTO rec_cache VALUES(?,?,?)", source, it.id(), now)
     }
     if (append) execute("""DELETE FROM rec_cache WHERE source=? AND rowid IN
         (SELECT rowid FROM rec_cache WHERE source=? ORDER BY fetched DESC,rowid DESC LIMIT -1 OFFSET $REC_CATALOG_PAGED_SOURCE_LIMIT)""",source,source)

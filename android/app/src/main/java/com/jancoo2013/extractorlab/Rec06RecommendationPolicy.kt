@@ -4,7 +4,7 @@ package com.jancoo2013.extractorlab
 internal fun LearningPolicy.engine2Active() = engine2 && personal && learning
 internal fun LearningPolicy.hasAbsoluteRules() = manualTopics.any { it.weight == 0 || it.weight == 100 }
 
-/** Title language only; absolute topic settings are evaluated per video, not as a global hold. */
+/** Resolved audio language when known, otherwise inferred title language; absolute topics are evaluated per video. */
 internal fun LearningPolicy.admitsRecommendationLanguage(language: String?): Boolean =
     !engine2Active() || languages.isEmpty() || language in languages
 
