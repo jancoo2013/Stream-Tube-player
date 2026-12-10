@@ -483,6 +483,7 @@ class YoutubeActivity : ComponentActivity() {
         val search = homeSearch
         val searchPages = search.videos
         val searchChannel = search.channel
+        val focus = LocalFocusManager.current
         val hits = searchPages.items
         val revision by library.revision.collectAsState()
         val audioEvidence by produceState(emptyMap<String,String>(), revision) {
