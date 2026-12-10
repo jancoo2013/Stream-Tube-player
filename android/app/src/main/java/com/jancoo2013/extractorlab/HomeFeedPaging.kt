@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.jancoo2013.extractorlab
 
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -34,12 +35,13 @@ internal fun appendHomeRows(prefix: List<RecRow>, candidates: List<RecRow>, maxN
     return result
 }
 
-internal fun homeNearEnd(lastVisible: Int, exposed: Int): Boolean =
-    exposed > 0 && lastVisible >= (exposed - HOME_PREFETCH_DISTANCE + 1).coerceAtLeast(1)
+internal fun homeNearEnd(lastVisible: Int, exposed: Int, prefetchDistance: Int = HOME_PREFETCH_DISTANCE): Boolean =
+    exposed > 0 && lastVisible >= (exposed - prefetchDistance + 1).coerceAtLeast(1)
 
 // An empty admitted feed can also recover automatically under the same retry budget.
-internal fun homeNeedsContinuation(lastVisible: Int, exposed: Int, total: Int): Boolean =
-    total == 0 || (exposed >= total && homeNearEnd(lastVisible, total))
+internal fun homeNeedsContinuation(lastVisible: Int, exposed: Int, total: Int,
+                                   prefetchDistance: Int = HOME_PREFETCH_DISTANCE): Boolean =
+    total == 0 || (exposed >= total && homeNearEnd(lastVisible, total, prefetchDistance))
 
 /** UI-only, activity-scoped. No persistent provider cursors or disk writes. */
 internal data class HomeFeedCapture(
@@ -64,15 +66,24 @@ internal data class HomeFeedCapture(
             sessionRevision == library.sessionRevision.value && feedbackRevision == library.feedback.value.revision
 }
 
+internal data class HomeScrollAnchor(val refresh: Int, val videoId: String, val index: Int, val offset: Int)
+
 internal class HomeFeedSession {
     var capture by mutableStateOf<HomeFeedCapture?>(null)
     // Structural exposure protects the scroll prefix even for fleeting visibility.
     val exposed = mutableSetOf<String>()
+    var scrollAnchor: HomeScrollAnchor? = null
     val impressions = HomeImpressions()
     val discovery = HomeSessionDiscovery()
+    val pagination = HomePagination(this, SystemClock::elapsedRealtime)
+    var rejectedPublications = 0
+        private set
 
     fun publish(expected: HomeFeedCapture?, result: HomeFeedCapture, refresh: Int, current: Boolean): Boolean {
-        if (capture !== expected || result.refresh != refresh || !current) return false
+        if (capture !== expected || result.refresh != refresh || !current) {
+            rejectedPublications++
+            return false
+        }
         capture = result
         return true
     }
@@ -89,8 +100,8 @@ internal suspend fun readWithHomeExposure(
     var known = exposed()
     repeat(2) {
         val result = read(known)
-        if (retained == null || retained.refresh != result.refresh || retained.policy != result.policy ||
-            (!rerank && retained.feedbackRevision == result.feedbackRevision && !retained.needsSessionRerank(result.sessionRevision))) return result
+        if (retained == null || retained.refresh != result.refresh ||
+            (!rerank && retained.policy == result.policy && retained.feedbackRevision == result.feedbackRevision && !retained.needsSessionRerank(result.sessionRevision))) return result
         val latest = exposed()
         if (retained.exposedPrefix(latest) <= retained.exposedPrefix(known)) return result
         known = latest
@@ -153,16 +164,16 @@ internal suspend fun readHomeCapture(
     exposed: Set<String>? = null, rerank: Boolean = false,
     saturationScope: Pair<LearningPolicy, Long>? = null,
     saturationInput: HomeSaturationInput? = null,
+    now: Long = System.currentTimeMillis(),
 ): HomeFeedCapture = library.read {
     val p = policy()
     val scopeMatches = saturationScope == (p to library.homeImpressionRevision.value)
     val saturation = saturationInput.takeIf { p.personal && p.learning && scopeMatches }
     val refreshImpressions = if (saturationScope == null || scopeMatches) recentRefreshIds else emptySet()
-    val old = retained?.takeIf { it.policy == p && it.refresh == refresh }
-    val now = System.currentTimeMillis()
+    val old = retained?.takeIf { it.refresh == refresh }
     val sessionRevision = library.sessionRevision.value
     val feedbackRevision = library.feedback.value.revision
-    val reorder = old != null && exposed != null && (rerank || old.feedbackRevision != feedbackRevision || old.needsSessionRerank(sessionRevision, now))
+    val reorder = old != null && exposed != null && (rerank || old.policy != p || old.feedbackRevision != feedbackRevision || old.needsSessionRerank(sessionRevision, now))
     val prefix = if (reorder) {
         old.feed.rows.take(old.exposedPrefix(exposed.orEmpty()))
     } else old?.feed?.rows.orEmpty()

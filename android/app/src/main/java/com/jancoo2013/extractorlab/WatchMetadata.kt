@@ -81,11 +81,12 @@ private val watchAvatarResolver = ChannelAvatarResolver(::extractChannelAvatar)
 internal fun watchChannelLabel(name: String?): String = name?.trim()?.takeIf(String::isNotEmpty) ?: "Канал"
 
 @Composable
-private fun WatchChannelAvatar(library: Library, channelId: String?, channelName: String, ready: Boolean) {
-    val bitmap by produceState<Bitmap?>(null, channelId, ready) {
-        value = null
-        // Never compete with foreground video extraction for the shared downloader.
-        if (!ready) return@produceState
+internal fun WatchChannelAvatar(library: Library, channelId: String?, channelName: String, ready: Boolean, size: androidx.compose.ui.unit.Dp = 46.dp) {
+    var bitmap by remember(channelId) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(channelId, ready) {
+        // Retain a loaded avatar while discovery/playback is busy. Cancel pending
+        // work when not ready; never clear the already displayed image on paging.
+        if (!ready || bitmap != null) return@LaunchedEffect
         val id = channelId?.takeIf(NetworkPolicy::validChannelId)
         val stored = id?.let { key ->
             library.read {
@@ -94,15 +95,15 @@ private fun WatchChannelAvatar(library: Library, channelId: String?, channelName
             }
         }
         val url = watchAvatarResolver.resolve(id, stored)
-        if (url != null) value = ThumbnailLoader.load(url)
+        if (url != null) bitmap = ThumbnailLoader.load(url)
     }
     val shape = CircleShape
-    Box(Modifier.size(46.dp).clip(shape)
+    Box(Modifier.size(size).clip(shape)
         .background(MaterialTheme.colorScheme.surfaceContainerHigh)
         .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = .45f), shape),
         contentAlignment = Alignment.Center) {
-        val image = bitmap
-        if (image != null) Image(image.asImageBitmap(), contentDescription = null,
+        val image = remember(bitmap) { bitmap?.asImageBitmap() }
+        if (image != null) Image(image, contentDescription = null,
             modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else Text(channelName.trim().take(1).uppercase(Locale.ROOT).ifEmpty { "?" },
             style = MaterialTheme.typography.titleMedium,

@@ -2,7 +2,7 @@ name: Stream Tube unsigned verification
 
 on:
   # Deliberately requested QA snapshots only; ordinary source pushes do not run CI.
-  # QA snapshot: 70d7eda618433e2aa4e6c19a32c51a66debbe008
+  # QA snapshot: 4fc3097458ada7c1d54d9a2520d13c14166c1d8f
   push:
     branches:
       - qa/rec-09-ui04
@@ -283,13 +283,13 @@ jobs:
                       print((node.text or '')[:3500])
           PY
 
-      - name: Verify REC-09–16 and regression tests ran in both variants
+      - name: Verify REC-09–17A and regression tests ran in both variants
         shell: bash
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import xml.etree.ElementTree as ET
-          classes = [('Rec16IntegrationTest',2),('HomeImpressionsTest',6),('HomeSaturationFeedTest',1),('HomeSaturationReplayTest',1),('HomeSaturationTest',6),('Rec07CandidatePaginationTest',6),('HomeFeedPagingTest',7),('RepeatRecommendationsTest',6),('SessionFeedIntegrationTest',13),('SessionPreferencesTest',15),('RecommendationIntegrationTest',23),('NegativeFeedbackTest',3),('NegativeFeedbackIntegrationTest',5),('RecommendationFeedbackIntegrationTest',5),('Rec10DiscoveryTest',4),('WeightedTopicDiversityTest',6),
+          classes = [('HomePaginationIntegrationTest',11),('Rec16IntegrationTest',2),('HomeImpressionsTest',6),('HomeSaturationFeedTest',1),('HomeSaturationReplayTest',1),('HomeSaturationTest',6),('Rec07CandidatePaginationTest',6),('HomeFeedPagingTest',7),('RepeatRecommendationsTest',6),('SessionFeedIntegrationTest',13),('SessionPreferencesTest',15),('RecommendationIntegrationTest',23),('NegativeFeedbackTest',3),('NegativeFeedbackIntegrationTest',5),('RecommendationFeedbackIntegrationTest',5),('Rec10DiscoveryTest',4),('WeightedTopicDiversityTest',6),
                      ('ImportedWatchIndexTest',3),('Rec06ProductionTest',11),('AudioChoicesTest',4),('TakeoutArchiveTest',11),
                      ('CandidateCatalogIntegrationTest',2),('CandidateCatalogRetentionTest',3),('Rec07FeedDiversityTest',4),('UpgradePersistenceTest',1),('AdaptiveDiscoveryTest',4),
                      ('AdaptiveDiscoveryIntegrationTest',3),('Rec07DiscoveryComparisonTest',1),('CurrentEngineDefaultTest',3),('VideoThumbnailFallbackTest',6),('HomeRefreshTest',5),('TakeoutSubscriptionImportRegressionTest',6),('TakeoutSubscriptionsTest',4)]

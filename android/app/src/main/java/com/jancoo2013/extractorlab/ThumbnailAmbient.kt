@@ -9,11 +9,14 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.ceil
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import java.util.WeakHashMap
@@ -64,36 +67,81 @@ internal object ThumbnailAmbient {
             (blues[hue] / weight).toInt().coerceIn(0, 255),
             hsv
         )
-        hsv[1] = hsv[1].coerceAtMost(.64f)
-        hsv[2] = hsv[2].coerceIn(.58f, .85f)
+        hsv[1] = hsv[1].coerceIn(.22f, .90f)
+        hsv[2] = hsv[2].coerceIn(.66f, 1f)
         return Color(android.graphics.Color.HSVToColor(hsv))
     }
 }
 
-internal fun Modifier.ambientVideoSurface(color: Color, scheme: ColorScheme): Modifier {
-    val radius = 14.dp
+/**
+ * Software-rendered, reduced-resolution rounded alpha masks. The result is held by
+ * drawWithCache for this visible layout node, not by a process-wide bitmap cache.
+ * Only size, density or color changes rebuild it; scrolling does not decode images.
+ * The opaque raised face is painted afterwards so only diffuse exterior light remains.
+ */
+internal fun Modifier.ambientDepthSurface(
+    radius: Dp,
+    top: Color,
+    bottom: Color,
+    tint: Color,
+    dark: Boolean,
+    illuminated: Boolean,
+    spread: Dp = 8.dp,
+    enabled: Boolean = true
+): Modifier {
     val shape = RoundedCornerShape(radius)
-    val dark = scheme.background.luminance() < .5f
-    val hasColor = color != Color.Unspecified
-    val tint = if (hasColor) color else scheme.outline
-    val edge = if (dark && hasColor) tint.copy(alpha = .50f) else scheme.outlineVariant.copy(alpha = .75f)
+    val rim = Brush.verticalGradient(listOf(
+        if (illuminated && enabled) tint.copy(alpha = if (dark) .88f else .48f)
+        else Color.White.copy(alpha = if (dark) .26f else .96f),
+        if (dark) Color.White.copy(alpha = .05f) else Color(0xFFDCE1E8),
+        if (dark) Color.Black.copy(alpha = .52f) else Color(0xFFD2D8E1)
+    ))
     return drawWithCache {
-        val corner = radius.toPx()
-        val step = 1.dp.toPx()
-        val strokes = List(4) { index -> Stroke((index + 1) * 2 * step) }
-        val intensity = (if (dark) .10f else .13f) * (if (hasColor) 1f else .55f)
-        val shadowColors = List(4) { index -> tint.copy(alpha = intensity / (index + 1)) }
-        val shadowOffset = if (dark) Offset.Zero else Offset(0f, step)
+        val pad = ceil(spread.toPx()).toInt().coerceAtLeast(1)
+        val w = ceil(size.width).toInt().coerceAtLeast(1)
+        val h = ceil(size.height).toInt().coerceAtLeast(1)
+        val fullW = w + 2 * pad
+        val fullH = h + 2 * pad
+        // Limit even unusually large layouts to at most 512 x 512 mask pixels.
+        val scale = minOf(.34f, 512f / maxOf(fullW, fullH))
+        val mask = if (enabled && size.width > 0f && size.height > 0f) {
+            val bitmap = Bitmap.createBitmap(
+                ceil(fullW * scale).toInt().coerceAtLeast(1),
+                ceil(fullH * scale).toInt().coerceAtLeast(1),
+                Bitmap.Config.ARGB_8888
+            )
+            val canvas = android.graphics.Canvas(bitmap)
+            canvas.scale(scale, scale)
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            val corner = radius.toPx()
+            val blur = (pad * .70f).coerceAtLeast(1f)
+            paint.maskFilter = android.graphics.BlurMaskFilter(blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
+            paint.color = Color.Black.copy(alpha = if (dark) .66f else .23f).toArgb()
+            canvas.drawRoundRect(pad.toFloat(), pad + pad * .24f,
+                pad + size.width, pad + size.height + pad * .24f, corner, corner, paint)
+            if (illuminated) {
+                paint.color = tint.copy(alpha = if (dark) .82f else .57f).toArgb()
+                canvas.drawRoundRect(pad.toFloat(), pad.toFloat(), pad + size.width,
+                    pad + size.height, corner, corner, paint)
+            }
+            bitmap.asImageBitmap()
+        } else null
         onDrawBehind {
-            for (index in strokes.indices.reversed()) {
-                drawRoundRect(
-                    color = shadowColors[index],
-                    topLeft = shadowOffset,
-                    size = Size(size.width, size.height),
-                    cornerRadius = CornerRadius(corner),
-                    style = strokes[index]
-                )
+            if (mask != null) {
+                drawImage(mask, dstOffset = IntOffset(-pad, -pad), dstSize = IntSize(fullW, fullH))
             }
         }
-    }.clip(shape).background(scheme.surface).border(1.dp, edge, shape)
+    }.clip(shape).background(Brush.verticalGradient(listOf(top, bottom))).border(1.dp, rim, shape)
+}
+
+internal fun Modifier.ambientVideoSurface(color: Color, scheme: ColorScheme): Modifier {
+    val dark = scheme.background.luminance() < .5f
+    val hasColor = color != Color.Unspecified
+    return ambientDepthSurface(
+        radius = 16.dp,
+        top = if (dark) Color(0xFF2B3038) else Color.White,
+        bottom = if (dark) Color(0xFF181C22) else Color(0xFFF8FAFD),
+        tint = if (hasColor) color else scheme.outline,
+        dark = dark, illuminated = hasColor, spread = 8.dp
+    )
 }

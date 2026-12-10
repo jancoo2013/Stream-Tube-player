@@ -71,9 +71,9 @@ private fun VideoPreview(hit: LabProvider.Hit, bitmap: Bitmap?, modifier: Modifi
             Text(it, color = androidx.compose.ui.graphics.Color.White,
                 style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = .85f))
-                    .padding(horizontal = 5.dp, vertical = 2.dp))
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = .86f))
+                    .padding(horizontal = 7.dp, vertical = 3.dp))
         }
     }
 }
@@ -86,7 +86,7 @@ internal fun VideoCard(hit: LabProvider.Hit, enabled: Boolean, onChannel: ((Stri
 @Composable
 internal fun VideoCardLayout(hit: LabProvider.Hit, enabled: Boolean, onChannel: ((String) -> Unit)? = null,
     compact: Boolean = false, reason: String = "", actions: (@Composable () -> Unit)? = null,
-    onClick: () -> Unit) {
+    channelAvatar: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val bitmap = videoThumbnail(hit)
     val ambient = key(bitmap) {
@@ -96,24 +96,24 @@ internal fun VideoCardLayout(hit: LabProvider.Hit, enabled: Boolean, onChannel: 
         tint
     }
     Column(Modifier.fillMaxWidth()
-        .padding(horizontal = if (compact) 4.dp else 8.dp, vertical = 3.dp)
+        .padding(horizontal = 8.dp, vertical = 8.dp)
         .ambientVideoSurface(ambient, colors)
         .clickable(enabled = enabled, onClick = onClick)) {
         VideoPreview(hit, bitmap,
             Modifier.fillMaxWidth().padding(1.dp).aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(13.dp)),
-            contentScale = if (compact) ContentScale.Fit else ContentScale.Crop)
+                .clip(RoundedCornerShape(15.dp)),
+            contentScale = ContentScale.Crop)
         Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = if (actions == null) 10.dp else 4.dp,
-            top = 6.dp, bottom = 6.dp),
+            top = 7.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.then(if (enabled && hit.channelId() != null && onChannel != null)
                 Modifier.clickable { hit.channelId()?.let { onChannel?.invoke(it) } } else Modifier)) {
-                ChannelInitial(hit.channel().orEmpty())
+                if (channelAvatar != null) channelAvatar() else ChannelInitial(hit.channel().orEmpty())
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp)) {
                 Text(hit.title().orEmpty(), style = if (compact) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.titleMedium,
-                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val views = if (hit.views() >= 0) stringResource(R.string.youtube_views,
                     java.text.NumberFormat.getIntegerInstance().format(hit.views())) else null
