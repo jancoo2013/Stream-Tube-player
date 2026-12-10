@@ -85,7 +85,7 @@ internal fun VideoCard(hit: LabProvider.Hit, enabled: Boolean, onChannel: ((Stri
 
 @Composable
 internal fun VideoCardLayout(hit: LabProvider.Hit, enabled: Boolean, onChannel: ((String) -> Unit)? = null,
-    compact: Boolean = false, reason: String = "", actions: (@Composable () -> Unit)? = null,
+    compact: Boolean = false, actions: (@Composable () -> Unit)? = null,
     channelAvatar: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val bitmap = videoThumbnail(hit)
@@ -96,7 +96,7 @@ internal fun VideoCardLayout(hit: LabProvider.Hit, enabled: Boolean, onChannel: 
         tint
     }
     Column(Modifier.fillMaxWidth()
-        .padding(horizontal = 8.dp, vertical = 8.dp)
+        .padding(horizontal = if (compact) 11.dp else 8.dp, vertical = if (compact) 6.dp else 8.dp)
         .ambientVideoSurface(ambient, colors)
         .clickable(enabled = enabled, onClick = onClick)) {
         VideoPreview(hit, bitmap,
@@ -104,15 +104,15 @@ internal fun VideoCardLayout(hit: LabProvider.Hit, enabled: Boolean, onChannel: 
                 .clip(RoundedCornerShape(15.dp)),
             contentScale = ContentScale.Crop)
         Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = if (actions == null) 10.dp else 4.dp,
-            top = 7.dp, bottom = 8.dp),
+            top = if (compact) 3.dp else 7.dp, bottom = if (compact) 4.dp else 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.then(if (enabled && hit.channelId() != null && onChannel != null)
                 Modifier.clickable { hit.channelId()?.let { onChannel?.invoke(it) } } else Modifier)) {
                 if (channelAvatar != null) channelAvatar() else ChannelInitial(hit.channel().orEmpty())
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp)) {
-                Text(hit.title().orEmpty(), style = if (compact) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.titleMedium,
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 4.dp)) {
+                Text(hit.title().orEmpty(), style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val views = if (hit.views() >= 0) stringResource(R.string.youtube_views,
@@ -124,8 +124,6 @@ internal fun VideoCardLayout(hit: LabProvider.Hit, enabled: Boolean, onChannel: 
                 Text(listOfNotNull(hit.channel()?.takeIf { it.isNotBlank() }, views, date).joinToString(" · "),
                     modifier = channelLink, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (compact && reason.isNotBlank()) Text(reason, style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (actions != null) actions()
         }

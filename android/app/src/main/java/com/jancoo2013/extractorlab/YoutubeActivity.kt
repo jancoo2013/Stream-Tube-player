@@ -31,6 +31,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -374,6 +375,15 @@ class YoutubeActivity : ComponentActivity() {
         val homeFeedSession = remember { HomeFeedSession() }
         val channelList = key(channelBrowser.id) { rememberLazyListState() }
         val destination = navigation.destination
+        val focus = LocalFocusManager.current
+        val keyboard = LocalSoftwareKeyboardController.current
+        val dismissSearch: () -> Unit = {
+            keyboard?.hide()
+            focus.clearFocus()
+            if (busy) cancelRequest()
+            error = null
+            homeSearch.showRecommendations()
+        }
         val backAction = navigation.backAction(fullscreen, selected != null, channelBrowser.id != null)
         androidx.activity.compose.BackHandler(enabled = backAction != null) {
             when (backAction) {
@@ -381,7 +391,10 @@ class YoutubeActivity : ComponentActivity() {
                 HomeBackAction.CLOSE_VIDEO -> backToResults()
                 HomeBackAction.CLOSE_CHANNEL -> closeChannel()
                 HomeBackAction.SHOW_LIBRARY -> navigation.navigate(Destination.LIBRARY)
-                HomeBackAction.SHOW_RECOMMENDATIONS -> navigation.navigate(Destination.HOME)
+                HomeBackAction.SHOW_RECOMMENDATIONS -> {
+                    if (destination == Destination.HOME) dismissSearch()
+                    else navigation.navigate(Destination.HOME)
+                }
                 null -> Unit
             }
         }
@@ -395,7 +408,7 @@ class YoutubeActivity : ComponentActivity() {
                     }
                     else -> Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                         Box(Modifier.weight(1f)) {
-                            if (destination == Destination.HOME) UnifiedHomePage(homeList, searchList, languagePolicy, allLanguages, feedState, homeFeedSession) {
+                            if (destination == Destination.HOME) UnifiedHomePage(homeList, searchList, languagePolicy, allLanguages, feedState, homeFeedSession, dismissSearch) {
                                 allLanguages = !allLanguages
                             }
                             else if (destination == Destination.LIBRARY)
@@ -424,6 +437,7 @@ class YoutubeActivity : ComponentActivity() {
     private fun UnifiedHomePage(homeList: LazyListState, searchList: LazyListState, languagePolicy: LearningPolicy?,
         allLanguages: Boolean, feedState: androidx.compose.runtime.saveable.SaveableStateHolder,
         homeFeedSession: HomeFeedSession,
+        dismissSearch: () -> Unit,
         toggleLanguages: () -> Unit) {
         val search = homeSearch
         val showingResults = search.submittedQuery != null
@@ -435,7 +449,9 @@ class YoutubeActivity : ComponentActivity() {
         }
         Column(Modifier.fillMaxSize().homeBackdrop(MaterialTheme.colorScheme).imePadding()) {
             HomeSearchBar(
-                showBrand = !showingResults,
+                expanded = search.expanded,
+                onOpen = search::open,
+                onDismiss = dismissSearch,
                 draft = search.draft,
                 error = search.inputError,
                 onEdit = {
@@ -481,18 +497,11 @@ class YoutubeActivity : ComponentActivity() {
                     .sortedBy { ContentLanguages.rank(it.second,p) }.map { it.first }
             }
         }
-        val focus = LocalFocusManager.current
         Column(Modifier.fillMaxSize()) {
-            FlowRow(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                maxItemsInEachRow = 2,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.End
             ) {
-                TextButton(onClick = { focus.clearFocus(); search.showRecommendations() },
-                    colors = ButtonDefaults.textButtonColors(contentColor = homeAccent(MaterialTheme.colorScheme))) {
-                    Text("К рекомендациям")
-                }
                 HomeRefreshButton(enabled = !searchPages.loading && !searchChannel.loading,
                     onClick = { if (!stopped) search.refresh() })
             }

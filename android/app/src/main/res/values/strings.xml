@@ -97,4 +97,7 @@
     <string name="youtube_connecting_player">Подключение плеера…</string>
     <string name="youtube_service_error">Не удалось подключить медиасервис</string>
     <string name="youtube_background_error">Не удалось запустить воспроизведение</string>
+    <string name="home_close_search">Закрыть поиск</string>
+    <string name="home_clear_query">Очистить запрос</string>
+    <string name="home_scroll_to_top">В начало ленты</string>
 </resources>

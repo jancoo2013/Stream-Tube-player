@@ -115,8 +115,8 @@ internal fun RecCard(library: Library, row: RecRow, open: (LabProvider.Hit) -> U
     }
     }
     if (compact) {
-        VideoCardLayout(hit, enabled, compact = true, reason = row.reason, actions = actions,
-            channelAvatar = { WatchChannelAvatar(library, hit.channelId(), hit.channel().orEmpty(), avatarReady, 36.dp) }) { open(hit) }
+        VideoCardLayout(hit, enabled, compact = true, actions = actions,
+            channelAvatar = { WatchChannelAvatar(library, hit.channelId(), hit.channel().orEmpty(), avatarReady, 34.dp) }) { open(hit) }
     } else Column {
         VideoCard(hit,enabled) { open(hit) }
         Row(Modifier.fillMaxWidth().padding(start=12.dp,end=4.dp),horizontalArrangement=Arrangement.SpaceBetween,
@@ -156,6 +156,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
     var recentRefreshIds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var recentRefreshRevision by rememberSaveable { mutableLongStateOf(-1L) }
     val scope = rememberCoroutineScope()
+    val returnToTop = remember(session) { HomeScrollToTop(session.impressions) }
     var loading by remember(refresh, online, policy) {
         mutableStateOf(policy?.let {
             shouldRunFeedRefresh(refresh, completedRefresh, it.hashCode(), completedPolicySignature, online)
@@ -167,8 +168,10 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
     var appendMessage by remember(refresh, policy) { mutableStateOf("") }
     var limit by rememberSaveable { mutableIntStateOf(HOME_REFRESH_PAGE) }
 
-    fun displayedIds() = list.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }
-        .filter(NetworkPolicy::validId)
+    fun displayedIds(): List<String> {
+        if (returnToTop.active) return emptyList()
+        return list.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.filter(NetworkPolicy::validId)
+    }
 
     LaunchedEffect(list, refresh) {
         snapshotFlow {
@@ -276,19 +279,8 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
                 }
             }
             if (refreshed.policy != currentPolicy || !publish(expected, refreshed)) return@LaunchedEffect
-            val (changed, target) = homeRefreshNovelty(before, refreshed.feed.rows)
             partial = result.failures > 0
-            refreshMessage = when {
-                manual && changed == 0 -> "Других подходящих видео пока нет. Состав ленты не изменился."
-                manual && result.requests == 0 -> "Других роликов в начале ленты: $changed из $target (из сохранённого каталога)."
-                manual && result.failures == result.requests -> "Источники недоступны. Других роликов из каталога: $changed из $target."
-                manual -> "Других роликов в начале ленты: $changed из $target." +
-                    if (result.failures > 0) " Часть источников недоступна." else ""
-                result.requests == 0 -> ""
-                result.failures == result.requests -> "Не удалось получить новые видео. Показаны сохранённые рекомендации."
-                result.failures > 0 -> "Лента обновлена частично."
-                else -> "Лента обновлена."
-            }
+            refreshMessage = homeRefreshError(result.requests, result.failures).orEmpty()
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { partial = true; refreshMessage = "Не удалось обновить ленту. Сохранённые видео доступны." }
         finally { loading = false }
@@ -363,10 +355,11 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
                 val lastCard = list.layoutInfo.visibleItemsInfo.lastOrNull {
                     (it.key as? String)?.let(NetworkPolicy::validId) == true
                 }?.index?.minus(1)
-                !loading && current != null && current.refresh == refresh && current.policy == policy &&
+                !returnToTop.active && !loading && current != null && current.refresh == refresh && current.policy == policy &&
                     (online || preparedCount > rendered) &&
                     shouldAdvanceHome(lastCard, rendered, list.firstVisibleItemIndex > rendered)
             }.first { it }
+            if (returnToTop.active) continue
             appending = true
             appendMessage = ""
             val retry = try {
@@ -401,7 +394,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             try {
                 while (true) {
-                    if (view.isShown && view.hasWindowFocus() &&
+                    if (!returnToTop.active && view.isShown && view.hasWindowFocus() &&
                         session.capture?.refresh == refresh && session.capture?.policy == currentPolicy &&
                         library.recPolicy.value == currentPolicy && library.homeImpressionRevision.value == impressionRevision) {
                         val layout = list.layoutInfo
@@ -423,7 +416,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
     Box(Modifier.fillMaxSize()) {
     LazyColumn(Modifier.fillMaxSize(), state = list,
         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        verticalArrangement = Arrangement.spacedBy(2.dp)) {
         item {
             BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
                 val stacked = maxWidth < 300.dp * LocalDensity.current.fontScale
@@ -503,6 +496,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
             items(resume,key={"resume:"+it.id()}) { hit -> VideoCard(hit,true) { open(hit, resume) } }
         }
     }
+    HomeScrollTopControl(list, returnToTop, Modifier.align(Alignment.BottomEnd).padding(end = 48.dp, bottom = 8.dp))
     SnackbarHost(actionsOwner.snackbar, Modifier.align(Alignment.BottomCenter))
     }
 }

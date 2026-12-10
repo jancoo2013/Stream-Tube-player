@@ -18,17 +18,10 @@ Install updates over the existing application to retain its local data. If Andro
 
 ## Release preparation / Подготовка релиза
 
-- Stream Tube 1.7.1 (build 41) is being prepared from the verified REC-17A and UI-05 source; signed APK publication is pending.
-- Use the SHA-256 published with the exact signed release. The historical build 39 checksum below does not apply to build 41.
-- Public availability is confirmed by the actual published release and its assets.
+- Stream Tube 1.7.2 (build 42) upgrades build 41 in place when signed with the permanent certificate. Final verification of this upgrade on Galaxy A55 is pending.
+- Use the SHA-256 in the signed build's `SHA256SUMS.txt`. The owner receives the archive through the private handoff. Public availability is confirmed by the Releases page and its assets.
 
 ### APK verification / Проверка APK
-
-Expected SHA-256 for the original signed build 39:
-
-```text
-7dcf7d89e078e72c7842faaea1a5f3c572bf1eb3a49405104a63e5b33b52bc86
-```
 
 Expected signing certificate SHA-256:
 
@@ -53,8 +46,8 @@ Compare the complete hash and certificate fingerprint, not just a prefix. Stop i
 
 Сравнивай полные контрольные суммы. При несовпадении не устанавливай APK. Совпадение хеша подтверждает идентичность файла, но не гарантирует отсутствие всех уязвимостей.
 
-## Beta limitations / Ограничения бета-версии
+## Known limitations / Известные ограничения
 
-Playback startup and quality adaptation depend on the network and device. The build has passed automated tests; this does not establish reliable operation on every Android device.
+Playback startup and quality adaptation depend on the network and device. Long-term recommendation adaptation and final on-device acceptance of build 42 remain unverified.
 
-Скорость запуска и качество воспроизведения зависят от сети и устройства. Автоматические тесты не заменяют проверку на всех моделях телефонов.
+Скорость запуска и качество воспроизведения зависят от сети и устройства. Долгосрочная адаптация рекомендаций и итоговая приёмка сборки 42 на устройстве ещё не подтверждены.

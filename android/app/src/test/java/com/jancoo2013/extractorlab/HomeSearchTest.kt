@@ -67,6 +67,31 @@ class HomeSearchTest {
         assertTrue(f.channelRequests.isEmpty())
     }
 
+    @Test fun openingSearchMakesSystemBackAvailableBeforeSubmission() = Fixture().use { f ->
+        assertFalse(f.search.expanded)
+        f.search.open()
+        assertTrue(f.search.expanded)
+        assertEquals(HomeBackAction.SHOW_RECOMMENDATIONS, f.navigation.backAction(false, false, false))
+        assertTrue(f.videoRequests.isEmpty())
+        assertTrue(f.channelRequests.isEmpty())
+        f.search.showRecommendations()
+        assertFalse(f.search.expanded)
+        assertEquals(Destination.HOME, f.navigation.destination)
+        assertNull(f.navigation.backAction(false, false, false))
+    }
+
+    @Test fun clearingQueryKeepsSearchOpenAndLeavesSubmittedResultsAvailable() = Fixture().use { f ->
+        f.search.open()
+        f.submit("Космос")
+        val results = f.search.videos.items
+        f.search.edit("")
+        assertEquals("", f.search.draft)
+        assertTrue(f.search.expanded)
+        assertEquals("Космос", f.search.submittedQuery)
+        assertSame(results, f.search.videos.items)
+        assertTrue(f.videoRequests.size == 1 && f.channelRequests.size == 1)
+    }
+
     @Test fun submittingTextStartsBothSearchesAndPaginatesTheSameQuery() = Fixture().use { f ->
         val cursor = Page("test-next-page")
         f.loadVideos = { _, next ->
@@ -101,6 +126,7 @@ class HomeSearchTest {
         f.submit("Физика")
         assertEquals(HomeBackAction.SHOW_RECOMMENDATIONS, f.navigation.backAction(false, false, false))
         f.navigation.navigate(Destination.HOME)
+        assertFalse(f.search.expanded)
         assertEquals("Физика", f.search.draft)
         assertNull(f.search.submittedQuery)
         assertNull(f.search.channel.match)

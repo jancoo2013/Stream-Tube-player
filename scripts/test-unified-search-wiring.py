@@ -13,6 +13,7 @@ class UnifiedSearchWiring(unittest.TestCase):
         self.activity = (SOURCE / "YoutubeActivity.kt").read_text()
         self.home = (SOURCE / "RecommendationScreens.kt").read_text()
         self.chrome = (SOURCE / "HomeChrome.kt").read_text()
+        self.search_bar = self.chrome.split("fun HomeSearchBar(", 1)[1].split("fun HomeIconControl(", 1)[0]
         self.nav = (SOURCE / "LibraryNav.kt").read_text()
         self.library = (SOURCE / "LibraryScreens.kt").read_text()
         self.destinations = (SOURCE / "HomeSearch.kt").read_text()
@@ -25,7 +26,7 @@ class UnifiedSearchWiring(unittest.TestCase):
 
     def test_home_and_results_share_one_field(self):
         self.assertIn("if (destination == Destination.HOME) UnifiedHomePage(", self.activity)
-        search_bar = self.chrome.split("fun HomeSearchBar(", 1)[1].split("fun HomeIconControl(", 1)[0]
+        search_bar = self.search_bar
         self.assertEqual((self.activity + self.home + self.chrome).count("OutlinedTextField("), 1)
         self.assertEqual(self.activity.count("HomeSearchBar("), 1)
         self.assertIn("draft = search.draft", self.unified)
@@ -34,13 +35,34 @@ class UnifiedSearchWiring(unittest.TestCase):
         self.assertIn("search.submit()", self.unified)
         self.assertIn("value = draft, onValueChange = onEdit", search_bar)
         self.assertIn("KeyboardActions(onSearch = { onSubmit() })", search_bar)
-        self.assertIn("showBrand = !showingResults", self.unified)
-        self.assertIn("val showField = !showBrand ||", search_bar)
+        self.assertIn("expanded = search.expanded", self.unified)
+        self.assertIn("onOpen = search::open", self.unified)
         self.assertNotIn("initialGap", self.unified)
         self.assertNotIn("initialGap", search_bar)
-        self.assertLess(search_bar.index("BrandMark()"), search_bar.index("OutlinedTextField("))
+        collapsed, expanded = search_bar.split("return@Column", 1)
+        self.assertIn("if (!expanded)", collapsed)
+        self.assertIn("stringResource(R.string.app_name)", collapsed)
+        self.assertIn("onOpen()", collapsed)
+        self.assertIn("OutlinedTextField(", expanded)
+        self.assertIn('onEdit("")', expanded)
         self.assertLess(self.unified.index("HomeSearchBar("), self.unified.index("if (showingResults) SearchResults("))
         self.assertIn("HomeRecommendations(", self.unified)
+
+    def test_explicit_close_and_system_back_restore_recommendations(self):
+        self.assertIn("onDismiss = dismissSearch", self.unified)
+        self.assertRegex(self.search_bar, r'HomeIconControl\("back",\s*stringResource\(R.string.home_close_search\),\s*onClick = onDismiss\)')
+        self.assertRegex(self.activity, r'UnifiedHomePage\([^\n]*\bdismissSearch\)')
+        handler = self.activity.split("val dismissSearch: () -> Unit = {", 1)[1].split("val backAction =", 1)[0]
+        self.assertIn("keyboard?.hide()", handler)
+        self.assertIn("focus.clearFocus()", handler)
+        self.assertIn("homeSearch.showRecommendations()", handler)
+        self.assertRegex(self.activity, r"HomeBackAction\.SHOW_RECOMMENDATIONS -> \{\s*if \(destination == Destination\.HOME\) dismissSearch\(\)")
+        self.assertIn("|| search.expanded -> HomeBackAction.SHOW_RECOMMENDATIONS", self.destinations)
+        reset = self.destinations.split("fun showRecommendations() {", 1)[1]
+        for operation in ("expanded = false", "inputError = null", "submittedQuery = null", "videos.clear()", "channel.clear()"):
+            self.assertIn(operation, reset)
+        self.assertIn("val showingResults = search.submittedQuery != null", self.unified)
+        self.assertIn('else feedState.SaveableStateProvider("home-feed")', self.unified)
 
     def test_bottom_navigation_retains_the_three_requested_items(self):
         self.assertNotIn("Destination.SEARCH", self.activity + self.nav + self.library)

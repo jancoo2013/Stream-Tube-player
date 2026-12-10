@@ -1,7 +1,6 @@
 name: Stream Tube unsigned verification
 
 on:
-  # Approved release source: 35234475edc58ee5b404795a0d20a27f32862b2d
   workflow_dispatch:
     inputs:
       upload_unsigned:

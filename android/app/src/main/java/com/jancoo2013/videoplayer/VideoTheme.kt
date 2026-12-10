@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 internal const val DEFAULT_ACCENT_RGB = 0x46D9CF
@@ -95,16 +96,37 @@ internal fun BrandMark() {
 }
 
 @Composable
-internal fun NavGlyph(kind: String, description: String?) {
+internal fun NavGlyph(kind: String, description: String?, iconSize: Dp = 24.dp, lineWeight: Float = .085f) {
     val color = LocalContentColor.current
-    Canvas(Modifier.size(24.dp).then(if (description == null) Modifier
+    Canvas(Modifier.size(iconSize).then(if (description == null) Modifier
         else Modifier.semantics { contentDescription = description })) {
         val s = size.width
-        val stroke = s * .085f
+        val stroke = s * lineWeight
         if (kind == "search") {
             drawCircle(color, radius = s * .28f, center = Offset(s * .42f, s * .42f), style = Stroke(stroke))
             drawLine(color, Offset(s * .63f, s * .63f), Offset(s * .86f, s * .86f),
                 strokeWidth = stroke, cap = StrokeCap.Round)
+        } else if (kind == "up" || kind == "clear" || kind == "home-refresh") {
+            fun line(x1: Float, y1: Float, x2: Float, y2: Float) {
+                drawLine(color, Offset(s * x1, s * y1), Offset(s * x2, s * y2), stroke, StrokeCap.Round)
+            }
+            when (kind) {
+                "up" -> {
+                    line(.50f, .81f, .50f, .19f)
+                    line(.50f, .19f, .23f, .46f)
+                    line(.50f, .19f, .77f, .46f)
+                }
+                "clear" -> {
+                    line(.25f, .25f, .75f, .75f)
+                    line(.75f, .25f, .25f, .75f)
+                }
+                else -> {
+                    drawArc(color, 4f, 311f, false, Offset(s * .17f, s * .17f),
+                        Size(s * .66f, s * .66f), style = Stroke(stroke, cap = StrokeCap.Round))
+                    line(.83f, .10f, .83f, .39f)
+                    line(.83f, .39f, .55f, .39f)
+                }
+            }
         } else if (kind == "refresh") {
             drawArc(color, 25f, 285f, false, Offset(s * .18f, s * .18f), Size(s * .64f, s * .64f), style = Stroke(stroke))
             val arrow = Path().apply {

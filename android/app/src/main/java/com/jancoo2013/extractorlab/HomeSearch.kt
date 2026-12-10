@@ -32,7 +32,7 @@ internal class HomeNavigation(private val search: HomeSearch) {
         watching -> HomeBackAction.CLOSE_VIDEO
         channelOpen -> HomeBackAction.CLOSE_CHANNEL
         destination in Destination.libraryEntries -> HomeBackAction.SHOW_LIBRARY
-        destination != Destination.HOME || search.submittedQuery != null -> HomeBackAction.SHOW_RECOMMENDATIONS
+        destination != Destination.HOME || search.expanded -> HomeBackAction.SHOW_RECOMMENDATIONS
         else -> null
     }
 }
@@ -48,12 +48,16 @@ internal class HomeSearch(
     private val openPlaylist: (SearchInput.Playlist) -> Unit = { it.videoId?.let(openVideo) }
 ) {
     val videos = VideoPages(scope)
+    var expanded by mutableStateOf(false)
+        private set
     var draft by mutableStateOf("")
         private set
     var submittedQuery by mutableStateOf<String?>(null)
         private set
     var inputError by mutableStateOf<String?>(null)
         private set
+
+    fun open() { expanded = true }
 
     // Only a complete YouTube link may open while editing. Text searches wait for submission.
     fun edit(value: String): Boolean {
@@ -74,6 +78,7 @@ internal class HomeSearch(
             is SearchInput.Video -> openVideo(input.id)
             is SearchInput.Playlist -> openPlaylist(input)
             is SearchInput.Query -> {
+                expanded = true
                 if (input.text == submittedQuery) refresh()
                 else {
                     submittedQuery = input.text
@@ -103,6 +108,7 @@ internal class HomeSearch(
     }
 
     fun showRecommendations() {
+        expanded = false
         inputError = null
         if (submittedQuery == null) return
         submittedQuery = null

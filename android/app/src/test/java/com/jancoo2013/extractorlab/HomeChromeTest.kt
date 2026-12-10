@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class HomeChromeTest {
@@ -18,6 +19,16 @@ class HomeChromeTest {
         Destination.libraryEntries.forEach { collection ->
             assertEquals(collection.name, Destination.LIBRARY, collection.bottomTab)
         }
+    }
+
+    @Test
+    fun homeRefreshShowsOnlyFailures() {
+        assertNull(homeRefreshError(requests = 0, failures = 0))
+        assertNull(homeRefreshError(requests = 3, failures = 0))
+        assertEquals("Не удалось получить новые видео. Показаны сохранённые рекомендации.",
+            homeRefreshError(requests = 2, failures = 2))
+        assertEquals("Часть источников недоступна. Можно повторить обновление.",
+            homeRefreshError(requests = 2, failures = 1))
     }
 
     @Test
