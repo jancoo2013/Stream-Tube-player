@@ -1,13 +1,7 @@
 name: Stream Tube unsigned verification
 
 on:
-  # Deliberately requested QA snapshots only; ordinary source pushes do not run CI.
-  # QA snapshot: 70d7eda618433e2aa4e6c19a32c51a66debbe008
-  push:
-    branches:
-      - qa/rec-09-ui04
-    paths:
-      - '.github/workflows/public-unsigned.yml'
+  # Approved release source: 70d7eda618433e2aa4e6c19a32c51a66debbe008
   workflow_dispatch:
     inputs:
       upload_unsigned:
@@ -25,22 +19,15 @@ concurrency:
 jobs:
   build:
     name: Build and verify unsigned release
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'jancoo2013/Stream-Tube-player' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/main' &&
+      github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - name: Verify QA event authorization
-        env:
-          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          case "$GITHUB_EVENT_NAME" in workflow_dispatch|push) ;; *) exit 1 ;; esac
-          test "$GITHUB_REPOSITORY" = jancoo2013/Stream-Tube-player
-          test "$GITHUB_REF" = refs/heads/qa/rec-09-ui04
-          test "$GITHUB_ACTOR" = jancoo2013
-          test "$TRIGGERING_ACTOR" = jancoo2013
-          echo "Authorized QA run; publishing artifacts is disabled."
-
       - name: Checkout exact dispatched commit
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -396,3 +383,21 @@ jobs:
             echo "$report"
             tail -n 3 "$report"
           done
+
+      - name: Upload unsigned handoff after all verification
+        if: inputs.upload_unsigned
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/unsigned-release/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Record artifact identity
+        if: inputs.upload_unsigned
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+        run: |
+          printf 'Unsigned artifact ID: %s\nArchive SHA-256: %s\n' "$ARTIFACT_ID" "$ARTIFACT_DIGEST" >> "$GITHUB_STEP_SUMMARY"

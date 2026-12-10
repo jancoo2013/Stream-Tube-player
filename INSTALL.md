@@ -16,10 +16,10 @@ Install updates over the existing application to retain its local data. If Andro
 
 Устанавливай обновления поверх предыдущей версии. При несовпадении сертификата не удаляй старое приложение ради обхода ошибки: это может привести к потере локальной библиотеки.
 
-## Planned first public beta / Первая публичная бета
+## Release preparation / Подготовка релиза
 
-- Version: 1.6-beta6 (build 39).
-- The planned public APK is an unchanged copy of the verified signed build, not a fresh compilation.
+- Stream Tube 1.7 (build 40) passed automated QA; signed APK publication is pending.
+- Use the SHA-256 published with the exact signed release. The historical build 39 checksum below does not apply to build 40.
 - Public availability is confirmed by the actual published release and its assets.
 
 ### APK verification / Проверка APK
