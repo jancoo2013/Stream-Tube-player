@@ -42,6 +42,53 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
 
+      - name: Verify locked release policy
+        if: github.event_name == 'push'
+        env:
+          POLICY_BASE: e104e173128a8ce574bdf410b0a3f6a06653cdbf
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$POLICY_BASE"
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          base = os.environ["POLICY_BASE"]
+          changes = git("diff", "--no-renames", "--name-only", "-z", base, "HEAD").split(b"\0")
+          production = re.compile(
+              rb"android/app/src/main/java/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.$-]+\.(?:kt|java)"
+              rb"|android/app/src/main/res/(?:[A-Za-z0-9_-]+/)+[A-Za-z0-9_.-]+\.(?:xml|png|webp|jpg|jpeg|ttf|otf)"
+          )
+          version = b"android/app/build.gradle.kts"
+          manifest = b".release/source-manifest.json"
+          relay = b".github/workflows/request-private-release.yml"
+          exceptions = {version, manifest, relay, b".github/workflows/public-unsigned.yml"}
+          if any(path and path not in exceptions and not production.fullmatch(path) for path in changes):
+              raise SystemExit("Promotion modified locked release policy")
+          if git("ls-tree", "HEAD", "--", relay.decode()):
+              raise SystemExit("External signing may not install a GitHub dispatch relay")
+
+          def version_template(content):
+              content, codes = re.subn(rb"(?m)^([ \t]*versionCode = )[1-9][0-9]{0,9}$", rb"\g<1>CODE", content)
+              content, names = re.subn(
+                  rb'(?m)^([ \t]*versionName = ")[0-9][0-9A-Za-z.+-]{0,63}("$)', rb"\g<1>VERSION\g<2>", content
+              )
+              if (codes, names) != (1, 1):
+                  raise SystemExit("Invalid version assignment")
+              return content
+
+          if version_template(git("show", f"{base}:{version.decode()}")) != version_template(
+              git("show", f"HEAD:{version.decode()}")
+          ):
+              raise SystemExit("Promotion modified Gradle logic")
+          if not git("ls-tree", "HEAD", "--", manifest.decode()).startswith(b"100644 blob "):
+              raise SystemExit("Promotion source manifest is missing")
+          PY
+
       - name: Check tracked files for credentials
         run: python3 scripts/security/scan-secrets.py
 
