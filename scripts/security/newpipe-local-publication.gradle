@@ -1,3 +1,17 @@
+import org.gradle.api.artifacts.ArtifactRepositoryContainer
+
+gradle.settingsEvaluated { settings ->
+    def pluginRepositories = settings.pluginManagement.repositories
+    def dependencyRepositories = settings.dependencyResolutionManagement.repositories
+    [pluginRepositories, dependencyRepositories].each { repositories ->
+        def central = repositories.getByName(ArtifactRepositoryContainer.DEFAULT_MAVEN_CENTRAL_REPO_NAME)
+        repositories.remove(central)
+        central.url = 'https://maven-central.storage-download.googleapis.com/maven2'
+        // The Plugin Portal can redirect Central artifacts to the throttled origin.
+        repositories.addFirst(central)
+    }
+}
+
 // The app only resolves Java API and runtime variants from the local NewPipe build.
 // Keep documentation archives out of the module metadata used for APK verification.
 gradle.beforeProject { project ->
