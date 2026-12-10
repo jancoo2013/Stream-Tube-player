@@ -18,8 +18,8 @@ Install updates over the existing application to retain its local data. If Andro
 
 ## Release preparation / Подготовка релиза
 
-- Stream Tube 1.7 (build 40) passed automated QA; signed APK publication is pending.
-- Use the SHA-256 published with the exact signed release. The historical build 39 checksum below does not apply to build 40.
+- Stream Tube 1.7.1 (build 41) is being prepared from the verified REC-17A and UI-05 source; signed APK publication is pending.
+- Use the SHA-256 published with the exact signed release. The historical build 39 checksum below does not apply to build 41.
 - Public availability is confirmed by the actual published release and its assets.
 
 ### APK verification / Проверка APK

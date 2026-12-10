@@ -14,6 +14,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import android.os.SystemClock
+import android.util.Log
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -23,6 +24,8 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import com.jancoo2013.videoplayer.NavGlyph
 import androidx.compose.ui.Alignment
+
+private const val HOME_PAGING_LOG_TAG = "StreamTubeHomePaging"
 
 internal fun homeRecommendationRows(snapshot: FeedSnapshot?, refresh: Int, previousFirst: String?): List<RecRow> {
     val rows = snapshot?.rows.orEmpty()
@@ -80,7 +83,7 @@ internal fun rememberRecommendationActions(library: Library): RecommendationActi
 
 @Composable
 internal fun RecCard(library: Library, row: RecRow, open: (LabProvider.Hit) -> Unit, enabled: Boolean,
-    actionsOwner: RecommendationActions, compact: Boolean = false) {
+    actionsOwner: RecommendationActions, compact: Boolean = false, avatarReady: Boolean = false) {
     val hit = row.hit
     var menu by remember(hit.id()) { mutableStateOf(false) }
     val revision by library.revision.collectAsState()
@@ -112,7 +115,8 @@ internal fun RecCard(library: Library, row: RecRow, open: (LabProvider.Hit) -> U
     }
     }
     if (compact) {
-        VideoCardLayout(hit, enabled, compact = true, reason = row.reason, actions = actions) { open(hit) }
+        VideoCardLayout(hit, enabled, compact = true, reason = row.reason, actions = actions,
+            channelAvatar = { WatchChannelAvatar(library, hit.channelId(), hit.channel().orEmpty(), avatarReady, 36.dp) }) { open(hit) }
     } else Column {
         VideoCard(hit,enabled) { open(hit) }
         Row(Modifier.fillMaxWidth().padding(start=12.dp,end=4.dp),horizontalArrangement=Arrangement.SpaceBetween,
@@ -167,8 +171,21 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
         .filter(NetworkPolicy::validId)
 
     LaunchedEffect(list, refresh) {
-        snapshotFlow { if (session.capture?.refresh == refresh) displayedIds() else emptyList() }
-            .collect { session.exposed.addAll(it) }
+        snapshotFlow {
+            val current = session.capture
+            if (current?.refresh != refresh || current.policy != policy ||
+                (current.invalidation != invalidation && current.feedbackRevision == feedback.revision)) {
+                emptyList<String>() to null
+            } else {
+                val index = list.firstVisibleItemIndex
+                val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+                val key = (item?.key as? String)?.takeIf(NetworkPolicy::validId)
+                displayedIds() to key?.let { HomeScrollAnchor(refresh, it, index, list.firstVisibleItemScrollOffset) }
+            }
+        }.collect { (ids, anchor) ->
+            session.exposed.addAll(ids)
+            if (ids.isNotEmpty()) session.scrollAnchor = anchor
+        }
     }
 
     fun currentImpressionScope(): Pair<LearningPolicy, Long>? =
@@ -183,7 +200,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
         val recent = if (recentRefreshRevision == impressionScope?.second) recentRefreshIds.toSet() else emptySet()
         val saturation = impressionScope?.takeIf { it.first.personal && it.first.learning }
             ?.let { session.impressions.saturationInput(it, SystemClock.elapsedRealtime()) }
-        if (prepareTail && retained != null && saturation == null && !retained.saturationApplied &&
+        if (prepareTail && retained != null && retained.current(library) && saturation == null && !retained.saturationApplied &&
             !retained.needsSessionRerank(library.sessionRevision.value)) return retained
         val reorder = rerank || (prepareTail && (saturation != null || retained?.saturationApplied == true))
         return readWithHomeExposure(retained, exposed = {
@@ -195,8 +212,22 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
         }
     }
 
-    fun publish(expected: HomeFeedCapture?, result: HomeFeedCapture): Boolean =
-        session.publish(expected, result, refresh, result.current(library))
+    fun restoreScroll(previous: HomeFeedCapture, next: HomeFeedCapture) {
+        val anchor = session.scrollAnchor?.takeIf { it.refresh == next.refresh } ?: return
+        val wasHidden = previous.policy != next.policy ||
+            (previous.invalidation != next.invalidation && previous.feedbackRevision == next.feedbackRevision)
+        if (!wasHidden) return
+        val rows = next.feed.rows.take(limit)
+        val index = rows.indexOfFirst { it.hit.id() == anchor.videoId }
+        if (index >= 0) list.requestScrollToItem(index + 1, anchor.offset)
+        else if (rows.isNotEmpty()) list.requestScrollToItem(anchor.index.coerceAtMost(rows.size))
+    }
+
+    fun publish(expected: HomeFeedCapture?, result: HomeFeedCapture): Boolean {
+        val accepted = session.publish(expected, result, refresh, result.current(library))
+        if (accepted && expected != null) restoreScroll(expected, result)
+        return accepted
+    }
 
     // One publication per completed discovery batch. Catalog-only revisions do not
     // empty the visible list; other mutations still invalidate its admission.
@@ -226,7 +257,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
         try {
             val before = if (manual) previousPage.toSet() else emptySet()
             val expected = session.capture
-            val old = expected?.takeIf { !manual && it.refresh == refresh && it.policy == currentPolicy }
+            val old = expected?.takeIf { !manual && it.refresh == refresh }
             var result = RefreshOutcome(0, 0)
             var refreshed = readFeed(old)
             val impressionScope = currentImpressionScope()
@@ -313,62 +344,50 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
     // Never show an excluded card during that interval, even with a stale capture.
     val home = capture?.takeIf { it.policy == policy &&
         (it.invalidation == invalidation || it.feedbackRevision != feedback.revision) }?.feed
-    val visibleRows = home?.rows.orEmpty().filter { feedback.exclusions.allows(it.hit) }
+    val visibleRows = remember(home, feedback) {
+        home?.rows.orEmpty().filter { feedback.exclusions.allows(it.hit) }
+    }
     val resume = home?.resume.orEmpty().filter { feedback.exclusions.allows(it) }
     val status = feedStatus(home != null, visibleRows.size, loading, partial || home?.recentFailure == true)
-    LaunchedEffect(list, visibleRows.size, limit, loading, appending) {
-        if (loading || appending || visibleRows.size <= limit) return@LaunchedEffect
-        snapshotFlow { homeNearEnd(list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1, limit) }
-            .first { it }
-        val old = session.capture
-        if (old != null) {
-            try {
-                val updated = readFeed(old, prepareTail = true)
-                if (updated !== old) publish(old, updated)
-            } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { partial = true }
-        }
-        limit = (limit + HOME_REFRESH_PAGE).coerceAtMost(session.capture?.feed?.rows?.size ?: visibleRows.size)
-    }
-    // First consume unseen locally ranked candidates. When the catalog is depleted,
-    // ask discovery for new provider pages under its existing mutex.
+    val visible = remember(visibleRows, limit) { visibleRows.take(limit) }
+    val visibleCount by rememberUpdatedState(visible.size)
+    val preparedCount by rememberUpdatedState(visibleRows.size)
     LaunchedEffect(list, online, policy, refresh, playbackActive) {
-        if (!online || policy == null || playbackActive) return@LaunchedEffect
+        session.pagination.connectivity(online)
+        if (policy == null || playbackActive) return@LaunchedEffect
         while (true) {
             snapshotFlow {
                 val current = session.capture
-                !loading && !appending && current != null && current.refresh == refresh &&
-                    current.policy == policy && current.invalidation == invalidation &&
-                    current.revision == revision && current.viewing == viewingRevision &&
-                    current.sessionRevision == sessionRevision &&
-                    homeNeedsContinuation(list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1,
-                        limit, current.feed.rows.size)
+                val rendered = visibleCount
+                // The header occupies item zero. Only recommendation cards carry video IDs.
+                val lastCard = list.layoutInfo.visibleItemsInfo.lastOrNull {
+                    (it.key as? String)?.let(NetworkPolicy::validId) == true
+                }?.index?.minus(1)
+                !loading && current != null && current.refresh == refresh && current.policy == policy &&
+                    (online || preparedCount > rendered) &&
+                    shouldAdvanceHome(lastCard, rendered, list.firstVisibleItemIndex > rendered)
             }.first { it }
-            val old = session.capture ?: continue
             appending = true
             appendMessage = ""
-            var progress = false
-            try {
-                var page = readFeed(old, append = true)
-                var added = page.feed.rows.count { it.hit.id() !in old.seenIds }
-                if (added == 0 && session.capture === old && page.current(library) && page.refresh == refresh) {
-                    refreshRecommendations(library, manual = false, continuation = true, exposedIds = old.seenIds)
-                    page = readFeed(old, append = true)
-                    added = page.feed.rows.count { it.hit.id() !in old.seenIds }
-                }
-                if (page.policy == policy && publish(old, page)) {
-                    if (added > 0) {
-                        limit = page.feed.rows.size
-                        progress = true
-                    } else appendMessage = "Пока нет новых подходящих видео. Повторим загрузку автоматически."
-                }
-            } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { appendMessage = "Не удалось загрузить ещё видео. Повторим автоматически." }
-            finally { appending = false }
-            delay(if (progress) HOME_PAGE_COOLDOWN_MS else HOME_PAGE_RETRY_MS)
+            val retry = try {
+                session.pagination.advance(library, { refresh }, limit, online,
+                    read = { old, mode ->
+                        readFeed(old, append = mode == HomePageRead.APPEND, prepareTail = mode == HomePageRead.PREPARE)
+                    }, reveal = { limit = it }, onPublished = ::restoreScroll)
+            } finally {
+                appending = false
+            }
+            val report = session.pagination.report
+            if (Log.isLoggable(HOME_PAGING_LOG_TAG, Log.DEBUG)) {
+                Log.d(HOME_PAGING_LOG_TAG, "$report, rejectedPublications=${session.rejectedPublications}")
+            }
+            if (report.state == "provider failure" || report.state == "load failure")
+                appendMessage = "Не удалось загрузить ещё видео. Повторим автоматически."
+            else if (report.state == "no eligible new rows" || report.state == "no source due")
+                appendMessage = "Пока нет новых подходящих видео. Повторим загрузку автоматически."
+            if (retry > 0) delay(retry) else withFrameNanos { }
         }
     }
-    val visible = remember(visibleRows, limit) { visibleRows.take(limit) }
     val source = remember(visibleRows) { visibleRows.map { it.hit } }
     val impressionRows by rememberUpdatedState(remember(visible) { visible.associateBy { it.hit.id() } })
     val view = LocalView.current
@@ -428,6 +447,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
                                 session.impressions.recentIds(impressionScope, SystemClock.elapsedRealtime()).toList())
                             rotationTakeoutRevision = policy?.takeoutRevision ?: -1L
                             session.exposed.clear()
+                            session.scrollAnchor = null
                             refresh++; limit = HOME_REFRESH_PAGE
                             scope.launch { list.scrollToItem(0) }
                         }
@@ -468,7 +488,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
                         } catch (cancel: CancellationException) { throw cancel }
                         catch (_: Exception) { refreshMessage = "Не удалось проверить актуальность видео." }
                     }
-                }, true, actionsOwner, compact = true)
+                }, true, actionsOwner, compact = true, avatarReady = online && !loading && !appending)
             }
             if (appending || appendMessage.isNotEmpty()) item(key = "home:continuation") {
                 Column(Modifier.fillMaxWidth().padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {

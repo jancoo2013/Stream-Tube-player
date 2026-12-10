@@ -3,7 +3,6 @@ package com.jancoo2013.extractorlab
 
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,11 +13,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -55,9 +51,8 @@ internal fun Modifier.homeBackdrop(colors: ColorScheme): Modifier = background(c
 // The text must clear the contrast target over both stops of the tinted surface.
 private fun highlightedControlAccent(colors: ColorScheme): Color {
     val dark = colors.background.luminance() < .5f
-    val tint = homeAccent(colors)
-    val surface = if (dark) lerp(colors.surfaceContainerHighest, tint, .10f)
-        else lerp(colors.surfaceContainerLow, tint, .06f)
+    val surface = if (dark) lerp(Color(0xFF383F49), colors.primary, .22f)
+        else lerp(Color(0xFFE8EDF4), colors.primary, .12f)
     return homeAccent(colors, surface)
 }
 
@@ -68,20 +63,14 @@ internal fun Modifier.homeControlSurface(
     enabled: Boolean = true
 ): Modifier {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(radius)
     val dark = colors.background.luminance() < .5f
-    val neutralTop = if (dark) colors.surfaceContainerHighest else colors.surface
-    val neutralBottom = colors.surfaceContainerLow
-    val accent = homeAccent(colors)
-    val top = if (highlighted && enabled) lerp(neutralTop, accent, .10f) else neutralTop
-    val bottom = if (highlighted && enabled) lerp(neutralBottom, accent, .06f) else neutralBottom
-    val edge = if (highlighted && enabled) accent.copy(alpha = .55f) else colors.outlineVariant
-    val depth = if (highlighted) accent.copy(alpha = .55f) else Color.Black
-    val elevation = if (!enabled) 0.dp else if (highlighted) 4.dp else 2.dp
-    return shadow(elevation, shape, clip = false, ambientColor = depth, spotColor = depth)
-        .clip(shape)
-        .background(Brush.verticalGradient(listOf(top, bottom)))
-        .border(1.dp, edge, shape)
+    val neutralTop = if (dark) Color(0xFF383F49) else Color.White
+    val neutralBottom = if (dark) Color(0xFF13171C) else Color(0xFFE8EDF4)
+    val accent = colors.primary
+    val top = if (highlighted && enabled) lerp(neutralTop, accent, .22f) else neutralTop
+    val bottom = if (highlighted && enabled) lerp(neutralBottom, accent, .12f) else neutralBottom
+    return ambientDepthSurface(radius, top, bottom, accent, dark,
+        illuminated = highlighted, spread = if (highlighted) 7.dp else 5.dp, enabled = enabled)
 }
 
 @Composable
@@ -121,7 +110,7 @@ internal fun HomeSearchBar(
                 Text(
                     stringResource(R.string.app_name),
                     Modifier.weight(1f).semantics { heading() },
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold
                 )
                 HomeIconControl("search", stringResource(R.string.search_submit), highlighted = showField) {
@@ -199,7 +188,7 @@ internal fun HomeActionButton(
     val accent = homeAccent(colors)
     val content = if (emphasized) highlightedControlAccent(colors) else colors.onSurface
     Row(
-        modifier.heightIn(min = 48.dp).homeControlSurface(13.dp, emphasized, enabled)
+        modifier.heightIn(min = 48.dp).homeControlSurface(24.dp, emphasized, enabled)
             .clickable(
                 interactionSource = null, indication = ripple(color = accent),
                 enabled = enabled, role = Role.Button, onClick = onClick
@@ -209,7 +198,7 @@ internal fun HomeActionButton(
     ) {
         CompositionLocalProvider(LocalContentColor provides content.copy(alpha = if (enabled) 1f else .38f)) {
             icon()
-            Text(label, style = MaterialTheme.typography.labelLarge)
+            Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
         }
     }
 }

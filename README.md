@@ -12,7 +12,7 @@ An independent Android player for YouTube with an on-device library and personal
 - Автоматический и ручной выбор качества, аудиодорожек и скорости / Automatic and manual quality, audio track and playback speed selection.
 - Фоновое воспроизведение, PiP и субтитры / Background playback, picture-in-picture and subtitles.
 
-[Release notes 1.7 / Что нового](docs/STREAM_TUBE_17.md)
+[Release notes 1.7.1 / Что нового](docs/STREAM_TUBE_171.md)
 
 ## Android
 
@@ -21,9 +21,9 @@ An independent Android player for YouTube with an on-device library and personal
 
 ## Скачать / Download
 
-Stream Tube 1.7 is being prepared for signed release. No public APK is available in this repository yet.
+Stream Tube 1.7.1 is being prepared for signed release. No public APK is available in this repository yet.
 
-Stream Tube 1.7 готовится к выпуску с постоянной подписью. APK в этом репозитории пока недоступен.
+Stream Tube 1.7.1 готовится к выпуску с постоянной подписью. APK в этом репозитории пока недоступен.
 
 [Releases / Релизы](https://github.com/jancoo2013/Stream-Tube-player/releases)
 
@@ -42,9 +42,9 @@ The application uses NewPipe Extractor and incorporates material from Stream Tub
 
 ## Source and build verification / Исходники и сборка
 
-This repository contains the reviewed clean source snapshot of Stream Tube 1.7 (build 40). Use the **Stream Tube unsigned verification** workflow on the default branch to run tests, dependency and security checks and compile the unsigned APK. The workflow is manual only. Selecting `upload_unsigned` makes its unsigned build and verification files available as an Actions artifact. Permanent signing and final APK publication are separate from public CI.
+This repository contains the reviewed clean source snapshot of Stream Tube 1.7.1 (build 41). Use the **Stream Tube unsigned verification** workflow on the default branch to run tests, dependency and security checks and compile the unsigned APK. The workflow is manual only. Selecting `upload_unsigned` makes its unsigned build and verification files available as an Actions artifact. Permanent signing and final APK publication are separate from public CI.
 
-Здесь размещён проверенный снимок исходников версии 1.7 (build 40). Workflow **Stream Tube unsigned verification** запускается вручную и выполняет тесты, проверки зависимостей и безопасности, сборку неподписанного APK. Ключ постоянной подписи не хранится в публичном репозитории.
+Здесь размещён проверенный снимок исходников версии 1.7.1 (build 41). Workflow **Stream Tube unsigned verification** запускается вручную и выполняет тесты, проверки зависимостей и безопасности, сборку неподписанного APK. Ключ постоянной подписи не хранится в публичном репозитории.
 
 [Installation and integrity verification / Установка и проверка](INSTALL.md)
 
