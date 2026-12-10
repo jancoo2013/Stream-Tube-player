@@ -8,7 +8,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -128,7 +127,6 @@ internal fun RecCard(library: Library, row: RecRow, open: (LabProvider.Hit) -> U
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyListState,
     open: (LabProvider.Hit, List<LabProvider.Hit>) -> Unit,
@@ -222,8 +220,8 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
         if (!wasHidden) return
         val rows = next.feed.rows.take(limit)
         val index = rows.indexOfFirst { it.hit.id() == anchor.videoId }
-        if (index >= 0) list.requestScrollToItem(index + 1, anchor.offset)
-        else if (rows.isNotEmpty()) list.requestScrollToItem(anchor.index.coerceAtMost(rows.size))
+        if (index >= 0) list.requestScrollToItem(index, anchor.offset)
+        else if (rows.isNotEmpty()) list.requestScrollToItem(anchor.index.coerceAtMost(rows.lastIndex))
     }
 
     fun publish(expected: HomeFeedCapture?, result: HomeFeedCapture): Boolean {
@@ -279,6 +277,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
                 }
             }
             if (refreshed.policy != currentPolicy || !publish(expected, refreshed)) return@LaunchedEffect
+            if (manual) list.requestScrollToItem(0)
             partial = result.failures > 0
             refreshMessage = homeRefreshError(result.requests, result.failures).orEmpty()
         } catch (cancel: CancellationException) { throw cancel }
@@ -351,13 +350,13 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
             snapshotFlow {
                 val current = session.capture
                 val rendered = visibleCount
-                // The header occupies item zero. Only recommendation cards carry video IDs.
+                // Controls and status are outside the list. Only recommendation cards carry video IDs.
                 val lastCard = list.layoutInfo.visibleItemsInfo.lastOrNull {
                     (it.key as? String)?.let(NetworkPolicy::validId) == true
-                }?.index?.minus(1)
+                }?.index
                 !returnToTop.active && !loading && current != null && current.refresh == refresh && current.policy == policy &&
                     (online || preparedCount > rendered) &&
-                    shouldAdvanceHome(lastCard, rendered, list.firstVisibleItemIndex > rendered)
+                    shouldAdvanceHome(lastCard, rendered, list.firstVisibleItemIndex >= rendered)
             }.first { it }
             if (returnToTop.active) continue
             appending = true
@@ -413,91 +412,85 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
             } finally { session.impressions.pause() }
         }
     }
-    Box(Modifier.fillMaxSize()) {
-    LazyColumn(Modifier.fillMaxSize(), state = list,
-        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        item {
-            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
-                val stacked = maxWidth < 300.dp * LocalDensity.current.fontScale
-                FlowRow(
-                    Modifier.fillMaxWidth(),
-                    maxItemsInEachRow = if (stacked) 1 else 2,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    ManualInterestsButton(library, policy, Modifier.weight(1.15f), featured = true)
-                    HomeRefreshButton(
-                        enabled = online && !loading && policy != null,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            val displayed = visibleRows.take(limit).map { it.hit.id() }
-                            previousPage = ArrayList(displayed)
-                            // Unseen prepared cards are only rotation exclusions, not impressions.
-                            val impressionScope = currentImpressionScope()
-                            recentRefreshRevision = impressionScope?.second ?: -1L
-                            recentRefreshIds = rememberRefreshedIds(emptyList(),
-                                session.impressions.recentIds(impressionScope, SystemClock.elapsedRealtime()).toList())
-                            rotationTakeoutRevision = policy?.takeoutRevision ?: -1L
-                            session.exposed.clear()
-                            session.scrollAnchor = null
-                            refresh++; limit = HOME_REFRESH_PAGE
-                            scope.launch { list.scrollToItem(0) }
-                        }
-                    )
-                }
-            }
-            if(loading || status==FeedStatus.LOADING) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if(refreshMessage.isNotEmpty()) Text(refreshMessage,style=MaterialTheme.typography.bodySmall)
-            else if(status==FeedStatus.PARTIAL || status==FeedStatus.OFFLINE_EMPTY) Text("Часть источников недоступна. Сохранённые видео доступны.")
-            if(home?.importedWatchIndexUnavailable == true)
-                Text("Индекс просмотров YouTube недоступен. Повторно импортируй историю после удаления старого импорта.",
-                    style=MaterialTheme.typography.bodySmall)
-            if(!online) Text("Обновление временно недоступно.",style=MaterialTheme.typography.bodySmall)
-        }
-        if(home!=null) {
-            if(status==FeedStatus.EMPTY || status==FeedStatus.OFFLINE_EMPTY) item {
-                Text(when {
-                    appending -> "Ищем подходящие видео…"
-                    online -> "Пока нет подходящих рекомендаций. Поиск продолжится автоматически."
-                    policy?.personal == true && policy?.manualTopics?.any { it.weight == 100 } == true ->
-                        "По выбранной теме пока нет видео. Можно изменить интересы."
-                    else -> "Пока нет подходящих рекомендаций."
-                })
-            }
-            items(visible,key={it.hit.id()}) { row ->
-                RecCard(library, row, { hit ->
-                    if (capture?.current(library) == true) openRecommended(hit, source)
-                    else scope.launch {
-                        // Revalidate a tap during catalog writes; never stamp a stale queue as current.
-                        try {
-                            val old = session.capture ?: return@launch
-                            val checked = readFeed(old)
-                            if (session.capture === old && checked.current(library) && checked.refresh == refresh &&
-                                checked.feed.rows.any { it.hit.id() == hit.id() }) {
-                                val valid = checked.feed.rows.map { it.hit }
-                                openRecommended(valid.first { it.id() == hit.id() }, valid)
-                            }
-                        } catch (cancel: CancellationException) { throw cancel }
-                        catch (_: Exception) { refreshMessage = "Не удалось проверить актуальность видео." }
+    Column(Modifier.fillMaxSize()) {
+        HomeFeedControls(library, policy, refreshEnabled = online && !loading && policy != null, onRefresh = refreshFeed@{
+            val currentPolicy = policy ?: return@refreshFeed
+            if (!online || loading) return@refreshFeed
+
+            previousPage = ArrayList(visibleRows.take(limit).map { it.hit.id() })
+            val impressionScope = currentImpressionScope()
+            recentRefreshRevision = impressionScope?.second ?: -1L
+            recentRefreshIds = rememberRefreshedIds(emptyList(),
+                session.impressions.recentIds(impressionScope, SystemClock.elapsedRealtime()).toList())
+            rotationTakeoutRevision = currentPolicy.takeoutRevision
+            session.impressions.pause()
+            session.exposed.clear()
+            session.scrollAnchor = null
+            // Change generation synchronously, before a suspended pagination turn can publish.
+            loading = true
+            refresh++
+            limit = HOME_REFRESH_PAGE
+            // Apply the jump on remeasure, overriding key-based preservation and cancelling a fling.
+            list.requestScrollToItem(0)
+        })
+        if (loading || status == FeedStatus.LOADING) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (refreshMessage.isNotEmpty()) Text(refreshMessage, style = MaterialTheme.typography.bodySmall)
+        else if (status == FeedStatus.PARTIAL || status == FeedStatus.OFFLINE_EMPTY)
+            Text("Часть источников недоступна. Сохранённые видео доступны.")
+        if (home?.importedWatchIndexUnavailable == true)
+            Text("Индекс просмотров YouTube недоступен. Повторно импортируй историю после удаления старого импорта.",
+                style = MaterialTheme.typography.bodySmall)
+        if (!online) Text("Обновление временно недоступно.", style = MaterialTheme.typography.bodySmall)
+
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(Modifier.fillMaxSize(), state = list,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                if(home!=null) {
+                    if(status==FeedStatus.EMPTY || status==FeedStatus.OFFLINE_EMPTY) item {
+                        Text(when {
+                            appending -> "Ищем подходящие видео…"
+                            online -> "Пока нет подходящих рекомендаций. Поиск продолжится автоматически."
+                            policy?.personal == true && policy?.manualTopics?.any { it.weight == 100 } == true ->
+                                "По выбранной теме пока нет видео. Можно изменить интересы."
+                            else -> "Пока нет подходящих рекомендаций."
+                        })
                     }
-                }, true, actionsOwner, compact = true, avatarReady = online && !loading && !appending)
-            }
-            if (appending || appendMessage.isNotEmpty()) item(key = "home:continuation") {
-                Column(Modifier.fillMaxWidth().padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (appending) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    else Text(appendMessage, style = MaterialTheme.typography.bodySmall)
+                    items(visible,key={it.hit.id()}) { row ->
+                        RecCard(library, row, openCard@{ hit ->
+                            if (capture?.refresh != refresh) return@openCard
+                            if (capture.current(library)) openRecommended(hit, source)
+                            else scope.launch {
+                                // Revalidate a tap during catalog writes; never stamp a stale queue as current.
+                                try {
+                                    val old = session.capture ?: return@launch
+                                    val checked = readFeed(old)
+                                    if (session.capture === old && checked.current(library) && checked.refresh == refresh &&
+                                        checked.feed.rows.any { it.hit.id() == hit.id() }) {
+                                        val valid = checked.feed.rows.map { it.hit }
+                                        openRecommended(valid.first { it.id() == hit.id() }, valid)
+                                    }
+                                } catch (cancel: CancellationException) { throw cancel }
+                                catch (_: Exception) { refreshMessage = "Не удалось проверить актуальность видео." }
+                            }
+                        }, true, actionsOwner, compact = true, avatarReady = online && !loading && !appending)
+                    }
+                    if (appending || appendMessage.isNotEmpty()) item(key = "home:continuation") {
+                        Column(Modifier.fillMaxWidth().padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (appending) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            else Text(appendMessage, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    // Saved progress is not a recommendation and must not pin the top of the refreshed feed.
+                    if(resume.isNotEmpty()) item {
+                        Text("Продолжить просмотр",style=MaterialTheme.typography.titleMedium)
+                    }
+                    items(resume,key={"resume:"+it.id()}) { hit -> VideoCard(hit,true) { open(hit, resume) } }
                 }
             }
-            // Saved progress is not a recommendation and must not pin the top of the refreshed feed.
-            if(resume.isNotEmpty()) item {
-                Text("Продолжить просмотр",style=MaterialTheme.typography.titleMedium)
-            }
-            items(resume,key={"resume:"+it.id()}) { hit -> VideoCard(hit,true) { open(hit, resume) } }
+            HomeScrollTopControl(list, returnToTop, Modifier.align(Alignment.BottomEnd).padding(end = 48.dp, bottom = 8.dp))
+            SnackbarHost(actionsOwner.snackbar, Modifier.align(Alignment.BottomCenter))
         }
-    }
-    HomeScrollTopControl(list, returnToTop, Modifier.align(Alignment.BottomEnd).padding(end = 48.dp, bottom = 8.dp))
-    SnackbarHost(actionsOwner.snackbar, Modifier.align(Alignment.BottomCenter))
     }
 }
 

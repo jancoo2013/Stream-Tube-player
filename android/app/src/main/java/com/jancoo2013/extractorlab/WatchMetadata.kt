@@ -15,10 +15,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.jancoo2013.videoplayer.R
 import java.util.Locale
 import java.util.concurrent.Callable
@@ -111,44 +115,83 @@ internal fun WatchChannelAvatar(library: Library, channelId: String?, channelNam
     }
 }
 
-/** Watch-page metadata; the player surface and control state remain unchanged. */
 @Composable
 internal fun WatchMetadataHeader(
     library: Library,
     hit: LabProvider.Hit,
     publicationDate: String?,
+    description: String?,
     avatarReady: Boolean,
     onChannel: (String) -> Unit
 ) {
     val id = hit.channelId()?.takeIf(NetworkPolicy::validChannelId)
     val channelName = watchChannelLabel(hit.channel())
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(hit.title().orEmpty(), style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 4, overflow = TextOverflow.Ellipsis)
-        val published = publicationDate ?: hit.date()
-        val dateLabel = published?.let { stringResource(R.string.youtube_published, it) }
-            ?: stringResource(R.string.youtube_date_unknown)
-        val viewsLabel = if (hit.views() >= 0) stringResource(R.string.youtube_views,
-            java.text.NumberFormat.getIntegerInstance().format(hit.views())) else null
-        Text(listOfNotNull(viewsLabel, dateLabel).joinToString(" · "),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(
-            Modifier.fillMaxWidth().studioPanel(radius = 14.dp, elevation = 4.dp)
-                .then(if (id != null) Modifier.clickable { onChannel(id) } else Modifier)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            WatchChannelAvatar(library, id, channelName, avatarReady)
-            Text(channelName, modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (id != null) Text("›", style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.primary)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val compact = maxWidth < 360.dp
+        val typography = MaterialTheme.typography
+        // Keep base sizes bounded by panel width. Android applies its own font scaling to sp.
+        val titleStyle = typography.titleLarge.copy(
+            fontSize = if (compact) 17.sp else 19.sp,
+            lineHeight = if (compact) 21.sp else 23.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        val descriptionStyle = typography.bodyMedium.copy(
+            fontSize = if (compact) 13.sp else 14.sp,
+            lineHeight = if (compact) 17.sp else 18.sp
+        )
+        val channelStyle = typography.titleMedium.copy(
+            fontSize = if (compact) 14.sp else 15.sp,
+            lineHeight = if (compact) 18.sp else 19.sp
+        )
+        val metadataStyle = typography.bodySmall.copy(
+            fontSize = if (compact) 11.sp else 12.sp,
+            lineHeight = if (compact) 14.sp else 15.sp
+        )
+        val colors = MaterialTheme.colorScheme
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ExpandableWatchText(hit.title().orEmpty(), titleStyle, colors.onSurface, collapsedLines = 2)
+            val published = publicationDate ?: hit.date()
+            val dateLabel = published?.let { stringResource(R.string.youtube_published, it) }
+                ?: stringResource(R.string.youtube_date_unknown)
+            val viewsLabel = if (hit.views() >= 0) stringResource(R.string.youtube_views,
+                java.text.NumberFormat.getIntegerInstance().format(hit.views())) else null
+            Text(listOfNotNull(viewsLabel, dateLabel).joinToString(" · "),
+                style = metadataStyle, color = colors.onSurfaceVariant)
+            Row(
+                Modifier.fillMaxWidth().studioPanel(radius = 14.dp, elevation = 4.dp)
+                    .heightIn(min = 48.dp)
+                    .then(if (id != null) Modifier.clickable { onChannel(id) } else Modifier)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                WatchChannelAvatar(library, id, channelName, avatarReady, size = 36.dp)
+                Text(channelName, modifier = Modifier.weight(1f), style = channelStyle,
+                    color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (id != null) Text("›", style = titleStyle, color = colors.primary)
+            }
+            if (!description.isNullOrBlank()) {
+                ExpandableWatchText(description, descriptionStyle, colors.onSurfaceVariant, collapsedLines = 2)
+            }
         }
     }
+}
+
+@Composable
+private fun ExpandableWatchText(text: String, style: TextStyle, color: androidx.compose.ui.graphics.Color,
+    collapsedLines: Int) {
+    var expanded by rememberSaveable(text) { mutableStateOf(false) }
+    var clipped by remember(text) { mutableStateOf(false) }
+    val actionLabel = stringResource(if (expanded) R.string.youtube_collapse_text else R.string.youtube_expand_text)
+    Text(
+        text = text,
+        modifier = if (clipped || expanded) Modifier.clickable(role = Role.Button, onClickLabel = actionLabel) {
+            expanded = !expanded
+        } else Modifier,
+        style = style,
+        color = color,
+        maxLines = if (expanded) Int.MAX_VALUE else collapsedLines,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { if (!expanded) clipped = it.hasVisualOverflow }
+    )
 }

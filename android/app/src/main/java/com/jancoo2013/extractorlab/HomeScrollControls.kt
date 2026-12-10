@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.jancoo2013.extractorlab
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -11,6 +17,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
@@ -18,9 +26,7 @@ internal fun showHomeScrollTop(
     firstIndex: Int, firstOffset: Int, itemStride: Int, viewport: Int, alreadyVisible: Boolean = false
 ): Boolean {
     if (firstIndex == 0 || itemStride <= 0 || viewport <= 0) return false
-    // Item zero is the short action/status header. Estimate the distance using the
-    // measured stride of visible video cards without reading or loading past rows.
-    val distance = (firstIndex - 1L) * itemStride + firstOffset
+    val distance = firstIndex.toLong() * itemStride + firstOffset
     val threshold = if (alreadyVisible) 1.0 else 2.5
     return distance >= viewport * threshold
 }
@@ -63,6 +69,24 @@ internal fun HomeScrollTopControl(list: LazyListState, motion: HomeScrollToTop, 
     if (visible) HomeScrollTopButton(modifier) {
         scope.launch {
             motion.scroll(list.firstVisibleItemIndex, { list.scrollToItem(it) }, { list.animateScrollToItem(it) })
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun HomeFeedControls(library: Library, policy: LearningPolicy?, refreshEnabled: Boolean,
+    onRefresh: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        val stacked = maxWidth < 300.dp * LocalDensity.current.fontScale
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            maxItemsInEachRow = if (stacked) 1 else 2,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            ManualInterestsButton(library, policy, Modifier.weight(1.15f), featured = true)
+            HomeRefreshButton(refreshEnabled, Modifier.weight(1f), onRefresh)
         }
     }
 }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -93,16 +94,18 @@ internal fun ShelfPage(library: Library, page: Destination, open: (LabProvider.H
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun SaveControls(library: Library, hit: LabProvider.Hit) {
+internal fun SaveControls(library: Library, hit: LabProvider.Hit, additional: @Composable () -> Unit) {
     val revision by library.revision.collectAsState()
     val marks by produceState<Set<String>>(emptySet(), hit.id(), revision) { value = library.read { marked(hit.id()) } }
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
         listOf(Destination.FAVORITES, Destination.LATER).forEach { page ->
             val shelf = requireNotNull(page.shelf)
             FilterChip(selected = shelf.key in marks, onClick = {
                 library.toggleShelf(shelf, hit)
             }, label = { Text(page.label) })
         }
+        additional()
     }
 }

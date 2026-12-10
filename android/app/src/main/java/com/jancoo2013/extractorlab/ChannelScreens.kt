@@ -6,11 +6,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
+import com.jancoo2013.videoplayer.R
 import kotlinx.coroutines.*
 import org.schabi.newpipe.extractor.Page
 
@@ -65,10 +68,7 @@ internal fun ChannelPage(browser: ChannelBrowser, library: Library, list: LazyLi
     var aboutExpanded by remember(profile?.id()) { mutableStateOf(false) }
     LazyColumn(state = list, contentPadding = PaddingValues(12.dp)) {
         item(key = "channel-controls") {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = back) { Text("Назад") }
-                RefreshButton(enabled = !browser.videos.loading, onClick = browser.videos::refresh)
-            }
+            TextButton(onClick = back) { Text("Назад") }
             if (browser.videos.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (browser.videos.error != null) Text("Не удалось загрузить страницу канала.")
         }
@@ -125,26 +125,40 @@ internal fun SubscriptionsPage(library: Library, openChannel: (String) -> Unit, 
     val revision by library.revision.collectAsState()
     val channels by produceState<List<Subscription>?>(null, revision) { value = library.read { subscriptions() } }
     val uploads by produceState<List<LabProvider.Hit>>(emptyList(), revision) { value = library.read { feed() } }
-    var refresh by remember { mutableIntStateOf(0) }
+    var refreshRequest by remember { mutableIntStateOf(0) }
     var handledRefresh by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     var failures by remember { mutableIntStateOf(0) }
     var showChannels by remember { mutableStateOf(false) }
     val ids = channels?.map { it.id }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(ids, refresh) {
-        if (ids.isNullOrEmpty()) return@LaunchedEffect
+    LaunchedEffect(ids, refreshRequest) {
+        val request = refreshRequest
+        if (ids.isNullOrEmpty()) {
+            handledRefresh = request
+            return@LaunchedEffect
+        }
         loading = true
-        val force = refresh != handledRefresh
-        handledRefresh = refresh
-        try { failures = refreshFeed(library, force) } finally { loading = false }
+        try {
+            failures = refreshFeed(library, force = request != handledRefresh)
+            handledRefresh = request
+        } finally {
+            loading = false
+        }
     }
     LazyColumn(contentPadding = PaddingValues(12.dp)) {
         item {
             Text("Подписки", style = MaterialTheme.typography.titleLarge)
-            Row {
-                TextButton(onClick = { showChannels = !showChannels }) { Text(if (showChannels) "К ленте" else "Мои каналы") }
-                TextButton(enabled = !loading && !ids.isNullOrEmpty(), onClick = { refresh++ }) { Text("Обновить") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { showChannels = !showChannels }) {
+                    Text(if (showChannels) "К ленте" else "Мои каналы")
+                }
+                if (!ids.isNullOrEmpty()) {
+                    HomeIconControl("refresh", stringResource(R.string.subscriptions_refresh),
+                        enabled = !loading && refreshRequest == handledRefresh) {
+                        if (!loading && refreshRequest == handledRefresh) refreshRequest++
+                    }
+                }
             }
             if (loading) LinearProgressIndicator()
             if (failures > 0) Text("Не удалось обновить каналов: " + failures + ". Сохранённые видео доступны.")

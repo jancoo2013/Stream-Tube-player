@@ -9,10 +9,10 @@ import org.junit.Test
 class HomeScrollControlsTest {
     @Test fun returnControlAppearsAroundTwoAndAHalfViewports() {
         assertFalse(showHomeScrollTop(firstIndex = 0, firstOffset = 0, itemStride = 300, viewport = 600))
-        assertFalse(showHomeScrollTop(firstIndex = 5, firstOffset = 299, itemStride = 300, viewport = 600))
-        assertTrue(showHomeScrollTop(firstIndex = 6, firstOffset = 0, itemStride = 300, viewport = 600))
+        assertFalse(showHomeScrollTop(firstIndex = 4, firstOffset = 299, itemStride = 300, viewport = 600))
+        assertTrue(showHomeScrollTop(firstIndex = 5, firstOffset = 0, itemStride = 300, viewport = 600))
         assertTrue(showHomeScrollTop(firstIndex = 500, firstOffset = 0, itemStride = 300, viewport = 600))
-        assertTrue(showHomeScrollTop(firstIndex = 4, firstOffset = 0, itemStride = 300, viewport = 600, alreadyVisible = true))
+        assertTrue(showHomeScrollTop(firstIndex = 2, firstOffset = 0, itemStride = 300, viewport = 600, alreadyVisible = true))
         assertFalse(showHomeScrollTop(firstIndex = 1, firstOffset = 20, itemStride = 300, viewport = 600, alreadyVisible = true))
     }
 

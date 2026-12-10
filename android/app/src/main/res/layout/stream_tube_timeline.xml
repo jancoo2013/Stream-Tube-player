@@ -4,23 +4,24 @@
 
     <androidx.media3.ui.DefaultTimeBar
         android:id="@+id/player_timeline_progress"
-        android:layout_width="match_parent"
+        android:layout_width="0dp"
+        android:layout_weight="1"
         android:layout_height="48dp"
         app:bar_gravity="center"
         app:bar_height="5dp"
+        app:ad_marker_width="2dp"
         app:scrubber_enabled_size="12dp"
         app:scrubber_dragged_size="16dp"
         app:touch_target_height="48dp" />
 
     <TextView
         android:id="@+id/player_timeline_time"
-        android:layout_width="match_parent"
+        android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:paddingStart="8dp"
-        android:paddingEnd="8dp"
-        android:paddingBottom="2dp"
+        android:paddingStart="4dp"
+        android:includeFontPadding="false"
         android:textDirection="ltr"
-        android:maxLines="1"
+        android:maxLines="2"
         android:ellipsize="end"
         android:fontFamily="sans-serif"
         android:fontFeatureSettings="tnum"

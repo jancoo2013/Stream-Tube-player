@@ -10,7 +10,6 @@ import android.content.ServiceConnection
 import android.content.res.Configuration
 import android.view.View
 import android.view.WindowManager
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import com.jancoo2013.videoplayer.VideoTheme
 import com.jancoo2013.videoplayer.NavGlyph
@@ -36,7 +35,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -185,6 +183,7 @@ class YoutubeActivity : ComponentActivity() {
     private data class WatchReturn(val hit: LabProvider.Hit, val autoplay: Boolean, val queue: PlaybackQueue?)
     private var returnToWatch: WatchReturn? = null
     private var summary by mutableStateOf("")
+    private var watchDescription by mutableStateOf<Pair<String, String>?>(null)
     private var lastDiagnostic by mutableStateOf("")
     private var diagnostic by mutableStateOf("")
     private var error by mutableStateOf<String?>(null)
@@ -462,7 +461,7 @@ class YoutubeActivity : ComponentActivity() {
                     }
                 },
                 onSubmit = submit,
-                overflow = { LanguagePreferencesButton(library, languagePolicy, inOverflow = true) }
+                overflow = { LanguagePreferencesButton(library, languagePolicy) }
             )
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
@@ -476,7 +475,6 @@ class YoutubeActivity : ComponentActivity() {
         }
     }
 
-    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     private fun SearchResults(list: LazyListState, languagePolicy: LearningPolicy?,
         allLanguages: Boolean, toggleLanguages: () -> Unit) {
@@ -499,29 +497,19 @@ class YoutubeActivity : ComponentActivity() {
             }
         }
         Column(Modifier.fillMaxSize()) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.End
-            ) {
-                HomeRefreshButton(enabled = !searchPages.loading && !searchChannel.loading,
-                    onClick = { if (!stopped) search.refresh() })
-            }
-            FlowRow(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                maxItemsInEachRow = 2,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-            ) {
-                LanguagePreferencesButton(library, languagePolicy)
-                if (languagePolicy?.languages?.isNotEmpty() == true) {
-                    TextButton(onClick = toggleLanguages,
-                        colors = ButtonDefaults.textButtonColors(contentColor = homeAccent(MaterialTheme.colorScheme))) {
-                        Text(if (allLanguages) "Применить языки" else "Показать все языки")
-                    }
+            if (languagePolicy?.languages?.isNotEmpty() == true) {
+                TextButton(
+                    onClick = toggleLanguages,
+                    modifier = Modifier.align(Alignment.End).padding(end = 8.dp).heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    colors = ButtonDefaults.textButtonColors(contentColor = homeAccent(MaterialTheme.colorScheme))
+                ) {
+                    Text(if (allLanguages) "Применить языки" else "Показать все языки",
+                        style = MaterialTheme.typography.labelMedium)
                 }
             }
             search.submittedQuery?.takeIf { it != search.draft.trim() }?.let { term ->
-                Text("Результаты для «$term»", Modifier.padding(horizontal = 16.dp),
+                Text("Результаты для «$term»", Modifier.padding(horizontal = 12.dp),
                     style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (searchPages.loading || searchChannel.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -536,7 +524,8 @@ class YoutubeActivity : ComponentActivity() {
                 Text(stringResource(R.string.search_empty), Modifier.padding(16.dp))
             }
             LazyColumn(state = list, modifier = Modifier.fillMaxWidth().weight(1f),
-                contentPadding = PaddingValues(top = 12.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                contentPadding = PaddingValues(top = 2.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 searchChannel.match?.let { channel ->
                     item(key = "channel:" + channel.id()) {
                         SearchChannelCard(channel) { id -> focus.clearFocus(); openChannel(id) }
@@ -544,11 +533,14 @@ class YoutubeActivity : ComponentActivity() {
                 }
                 if (visibleHits.isNotEmpty()) item {
                     Text(stringResource(R.string.youtube_results, visibleHits.size),
-                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp),
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 items(visibleHits, key = { it.id() }) { item ->
-                    VideoCard(item, true, ::openChannel) { focus.clearFocus(); inspectFromList(item, visibleHits) }
+                    VideoCardLayout(item, enabled = true, onChannel = ::openChannel, compact = true) {
+                        focus.clearFocus()
+                        inspectFromList(item, visibleHits)
+                    }
                 }
                 if(visibleHits.isEmpty() && hits.isNotEmpty() && searchPages.more && !searchPages.loading && searchPages.error==null) {
                     item { TextButton(onClick=searchPages::next) { Text("Искать дальше") } }
@@ -586,7 +578,7 @@ class YoutubeActivity : ComponentActivity() {
         Column(if (expanded) Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black)
             else Modifier.fillMaxSize().safeDrawingPadding()) {
             if (!expanded) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     IconButton(onClick = { backToResults() }) { NavGlyph("back", "Назад") }
@@ -612,31 +604,21 @@ class YoutubeActivity : ComponentActivity() {
                         if (hasMedia) VideoSurface(Modifier.fillMaxSize(), externalTimeline) {
                             controllerVisible = it
                         } else VideoPreview(hit, Modifier.fillMaxSize())
-                        if (showControls && (!externalTimeline || captions.isNotEmpty())) {
-                            Surface(
-                                modifier = Modifier.align(androidx.compose.ui.Alignment.TopEnd)
-                                    .safeDrawingPadding().padding(8.dp),
-                                shape = PlayerChrome.panelShape,
-                                color = PlayerChrome.panel,
-                                border = BorderStroke(.5.dp, PlayerChrome.rim.copy(alpha = .5f)),
-                                shadowElevation = 2.dp
+                        if (showControls && !externalTimeline) {
+                            Row(
+                                Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Row(Modifier.padding(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    if (captions.isNotEmpty()) CaptionIcon()
-                                    if (!externalTimeline && chapters.isNotEmpty()) {
-                                        TextButton(onClick = { chaptersOpen = true },
-                                            colors = ButtonDefaults.textButtonColors(contentColor = PlayerChrome.text)) {
-                                            Text("Главы")
-                                        }
-                                    }
-                                    if (!externalTimeline) PlayerChrome.Button(onClick = openOptions) {
-                                        NavGlyph("settings", "Настройки воспроизведения")
-                                    }
-                                    if (fullscreen) PlayerChrome.Button(onClick = {
-                                        attachedPlayerView?.showController()
-                                        updateFullscreen(false)
-                                    }) { NavGlyph("fullscreen", stringResource(R.string.youtube_exit_fullscreen)) }
+                                if (chapters.isNotEmpty()) PlayerChrome.Button(onClick = { chaptersOpen = true }) {
+                                    NavGlyph("library", "Главы видео")
                                 }
+                                PlayerChrome.Button(onClick = openOptions) {
+                                    NavGlyph("settings", "Настройки воспроизведения")
+                                }
+                                if (fullscreen) PlayerChrome.Button(onClick = {
+                                    attachedPlayerView?.showController()
+                                    updateFullscreen(false)
+                                }) { NavGlyph("fullscreen", stringResource(R.string.youtube_exit_fullscreen)) }
                             }
                         }
                     }
@@ -648,7 +630,7 @@ class YoutubeActivity : ComponentActivity() {
                     }
                     if (externalTimeline && showControls) {
                         PlayerTimeline(player.takeIf { screenVisible }, ::onTimelineScrub, openOptions,
-                            chapters = chapters, chapterState = chapterState)
+                            chapters = chapters)
                     } else if (!hasMedia && !busy) {
                         WatchStartButton(hit)
                     }
@@ -701,11 +683,12 @@ class YoutubeActivity : ComponentActivity() {
         val next = rememberNextVideos(library,hit,selectedRelated,!busy)
         val actionsOwner = rememberRecommendationActions(library)
         Box(modifier) {
-        LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
             item(key="controls:"+hit.id()) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    WatchMetadataHeader(library, hit, publicationDate, avatarReady = !busy, onChannel = ::openChannel)
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val description = hit.shortDescription() ?: watchDescription?.takeIf { it.first == hit.id() }?.second
+                    WatchMetadataHeader(library, hit, publicationDate, description, avatarReady = !busy, onChannel = ::openChannel)
                     preferredChoice?.let { track ->
                         val languages = policy?.languages.orEmpty()
                         if (track.audioLanguage().isNotBlank() && languages.isNotEmpty() && track.audioLanguage() !in languages) {
@@ -713,17 +696,15 @@ class YoutubeActivity : ComponentActivity() {
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
                     }
-                    SaveControls(library, hit)
+                    SaveControls(library, hit) {
+                        if (captions.isNotEmpty()) CaptionExportButton(!busy && !captionExport.saving, onExportCaptions)
+                    }
                     chapterControls()
-                    if (captions.isNotEmpty()) CaptionExportButton(!busy && !captionExport.saving, onExportCaptions)
                     if (playbackService?.recovering == true || buffering) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (playbackError != null || playbackService?.recoveryError != null) {
                         Text("Не удалось загрузить поток.", color = MaterialTheme.colorScheme.error)
                         if (hasMedia) TextButton(onClick = { playbackService?.refreshStreams(true) },
                             enabled = playbackService?.recovering == false) { Text(stringResource(R.string.retry)) }
-                    }
-                    if (playbackService?.canUndo == true) TextButton(onClick = { playbackService?.undoSkip() }) {
-                        Text("Отменить пропуск SponsorBlock")
                     }
                     if (busy) TextButton(onClick = {
                         opening = null
@@ -794,7 +775,7 @@ class YoutubeActivity : ComponentActivity() {
                         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Субтитры")
+                        Text("Субтитры", modifier = Modifier.weight(1f))
                         Switch(
                             checked = captionEnabled,
                             onCheckedChange = { toggleCaptions() },
@@ -802,32 +783,20 @@ class YoutubeActivity : ComponentActivity() {
                             modifier = Modifier.semantics { contentDescription = "Субтитры" }
                         )
                     }
+                    if (captions.size > 1 && !busy) {
+                        val label = "Язык субтитров" + captionTrack?.label()?.let { " · $it" }.orEmpty()
+                        ChoiceMenu(label, captions, { it.label() }, ::chooseCaption)
+                    }
+                    if (captionLoading) Text(stringResource(R.string.youtube_cc_loading), style = MaterialTheme.typography.bodySmall)
+                    if (captionError) Text(stringResource(R.string.youtube_cc_error), color = MaterialTheme.colorScheme.error)
                     Option("Автовоспроизведение следующего видео",
                         checked = preferences?.autoplayNext == true, enabled = preferences != null) { enabled ->
                         library.setPreference("autoplayNext", enabled.toString())
                     }
-                    if (captionLoading) Text(stringResource(R.string.youtube_cc_loading), style = MaterialTheme.typography.bodySmall)
-                    if (captionError) Text(stringResource(R.string.youtube_cc_error), color = MaterialTheme.colorScheme.error)
                 }
             },
             confirmButton = { TextButton(onClick = close) { Text("Готово") } }
         )
-    }
-
-    @Composable
-    private fun CaptionIcon() {
-        val captionState = stringResource(if (captionEnabled) R.string.youtube_cc_on else R.string.youtube_cc_off)
-        PlayerChrome.Button(
-            onClick = {
-                attachedPlayerView?.showController()
-                toggleCaptions()
-            },
-            enabled = canToggleCaptions(captions.size, busy),
-            active = captionEnabled,
-            modifier = Modifier.semantics { stateDescription = captionState }
-        ) {
-            Text("CC", style = MaterialTheme.typography.labelLarge)
-        }
     }
 
     @Composable
@@ -986,6 +955,7 @@ class YoutubeActivity : ComponentActivity() {
         resumeLookup?.cancel()
         publicationDate = null
         openingQueue = null
+        watchDescription = null
         selected = null; choices = emptyList(); summary = ""; diagnostic = ""; error = null
         selectedChapters = emptyList()
     }
@@ -1095,6 +1065,7 @@ class YoutubeActivity : ComponentActivity() {
         if (selected?.id() != hit.id()) library.post { observe("preview", hit) }
         selectedRelated = emptyList()
         selectedChapters = emptyList()
+        watchDescription = hit.shortDescription()?.takeIf(String::isNotBlank)?.let { hit.id() to it }
         selected = hit; choices = emptyList(); summary = ""
         opening = WatchPlaybackOpening(autoplay)
         openingQueue = queue ?: PlaybackQueue(hit.id())

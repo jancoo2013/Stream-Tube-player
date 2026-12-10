@@ -27,7 +27,7 @@ class UnifiedSearchWiring(unittest.TestCase):
     def test_home_and_results_share_one_field(self):
         self.assertIn("if (destination == Destination.HOME) UnifiedHomePage(", self.activity)
         search_bar = self.search_bar
-        self.assertEqual((self.activity + self.home + self.chrome).count("OutlinedTextField("), 1)
+        self.assertEqual((self.activity + self.home + self.chrome).count("BasicTextField("), 1)
         self.assertEqual(self.activity.count("HomeSearchBar("), 1)
         self.assertIn("draft = search.draft", self.unified)
         self.assertIn("search.edit(it)", self.unified)
@@ -43,7 +43,10 @@ class UnifiedSearchWiring(unittest.TestCase):
         self.assertIn("if (!expanded)", collapsed)
         self.assertIn("stringResource(R.string.app_name)", collapsed)
         self.assertIn("onOpen()", collapsed)
-        self.assertIn("OutlinedTextField(", expanded)
+        self.assertIn("BasicTextField(", expanded)
+        self.assertIn("OutlinedTextFieldDefaults.DecorationBox(", expanded)
+        self.assertIn("overflow()", collapsed)
+        self.assertIn("overflow()", expanded)
         self.assertIn('onEdit("")', expanded)
         self.assertLess(self.unified.index("HomeSearchBar("), self.unified.index("if (showingResults) SearchResults("))
         self.assertIn("HomeRecommendations(", self.unified)
@@ -85,13 +88,36 @@ class UnifiedSearchWiring(unittest.TestCase):
         self.assertIn("pageFooter(searchPages)", self.results)
         self.assertIn("::inspect", self.unified)
 
-    def test_refresh_stays_with_the_visible_content(self):
-        self.assertRegex(self.results, r"HomeRefreshButton\([\s\S]*?onClick = \{ if \(!stopped\) search\.refresh\(\) \}")
-        self.assertNotIn("refreshRecommendations(", self.results)
-        self.assertRegex(self.home, r"HomeRefreshButton\([\s\S]*?onClick = \{[\s\S]*?refresh\+\+")
+    def test_home_recommendation_refresh_is_persistent_on_home(self):
+        controls = (SOURCE / "HomeScrollControls.kt").read_text()
+        channels = (SOURCE / "ChannelScreens.kt").read_text()
+        self.assertNotIn("HomeRefreshButton(", self.activity + channels)
+        self.assertIn("pageFooter(browser.videos)", channels)
+        self.assertIn("HomeRefreshButton(refreshEnabled", controls)
+        self.assertLess(self.home.index("HomeFeedControls("), self.home.index("LazyColumn("))
+        self.assertRegex(self.home, r"onRefresh = refreshFeed@\{[\s\S]*?refresh\+\+")
+        self.assertIn("session.scrollAnchor = null", self.home)
+        self.assertEqual(self.home.count("list.requestScrollToItem(0)"), 2)
         self.assertIn("LaunchedEffect(refresh, online, policy)", self.home)
         self.assertIn("refreshRecommendations(library", self.home)
-        self.assertNotIn("search.refresh()", self.home)
+        self.assertNotIn("refreshRecommendations(", self.results)
+
+    def test_search_language_preferences_are_in_the_overflow(self):
+        self.assertIn("overflow = { LanguagePreferencesButton(library, languagePolicy) }", self.unified)
+        self.assertNotIn("LanguagePreferencesButton(", self.results)
+        self.assertIn("onClick = toggleLanguages", self.results)
+        self.assertIn("VideoCardLayout(item, enabled = true, onChannel = ::openChannel, compact = true)", self.results)
+
+    def test_manual_refresh_is_independent_and_scoped_to_subscriptions(self):
+        channels = (SOURCE / "ChannelScreens.kt").read_text()
+        channel_page, subscriptions = channels.split("fun SubscriptionsPage(", 1)
+        self.assertNotIn("R.string.subscriptions_refresh", channel_page + self.activity)
+        self.assertNotIn("browser.videos::refresh", channel_page)
+        self.assertIn('HomeIconControl("refresh", stringResource(R.string.subscriptions_refresh)', subscriptions)
+        self.assertIn("LaunchedEffect(ids, refreshRequest)", subscriptions)
+        self.assertIn("refreshFeed(library, force = request != handledRefresh)", subscriptions)
+        self.assertIn("if (!loading && refreshRequest == handledRefresh) refreshRequest++", subscriptions)
+        self.assertNotIn("refreshRecommendations(", subscriptions)
 
 
 if __name__ == "__main__":

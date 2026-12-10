@@ -18,6 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -79,9 +81,11 @@ internal class CaptionExportViewModel : ViewModel() {
 
 @Composable
 internal fun CaptionExportButton(enabled: Boolean, onClick: () -> Unit) {
-    TextButton(enabled = enabled, onClick = onClick) {
+    TextButton(enabled = enabled, onClick = onClick,
+        modifier = Modifier.heightIn(min = 48.dp).semantics { onClick(label = "Экспорт субтитров", action = null) },
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
         val color = LocalContentColor.current
-        Canvas(Modifier.size(22.dp)) {
+        Canvas(Modifier.size(18.dp)) {
             val x = size.width
             val y = size.height
             val w = x * .08f
@@ -90,8 +94,8 @@ internal fun CaptionExportButton(enabled: Boolean, onClick: () -> Unit) {
             drawLine(color, Offset(x * .75f, y * .43f), Offset(x * .5f, y * .68f), w, StrokeCap.Round)
             drawLine(color, Offset(x * .17f, y * .86f), Offset(x * .83f, y * .86f), w, StrokeCap.Round)
         }
-        Spacer(Modifier.width(8.dp))
-        Text("Экспорт субтитров")
+        Spacer(Modifier.width(6.dp))
+        Text("Экспорт")
     }
 }
 

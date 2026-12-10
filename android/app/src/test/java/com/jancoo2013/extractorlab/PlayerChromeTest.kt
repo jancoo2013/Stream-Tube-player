@@ -9,6 +9,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
@@ -44,13 +45,16 @@ class PlayerChromeTest {
             activity.get().setContentView(view)
             player.setMediaItem(androidx.media3.common.MediaItem.fromUri("asset:///stream-lab/video.mp4"))
             view.player = player
-            view.setShowSubtitleButton(true)
             view.showController()
             view.measure(View.MeasureSpec.makeMeasureSpec((360 * density).toInt(), View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec((240 * density).toInt(), View.MeasureSpec.EXACTLY))
             view.layout(0, 0, view.measuredWidth, view.measuredHeight)
-            for (id in listOf(Media3R.id.exo_play_pause, Media3R.id.exo_rew_with_amount,
-                Media3R.id.exo_ffwd_with_amount, Media3R.id.exo_subtitle, Media3R.id.exo_settings)) {
+            for (id in listOf(Media3R.id.exo_rew_with_amount, Media3R.id.exo_ffwd_with_amount,
+                Media3R.id.exo_subtitle)) {
+                assertEquals("removed control $id", View.GONE, view.findViewById<View>(id).visibility)
+            }
+            for (id in listOf(Media3R.id.exo_play_pause, Media3R.id.exo_prev,
+                Media3R.id.exo_next, Media3R.id.exo_settings)) {
                 val button = view.findViewById<View>(id)
                 assertTrue("button $id width", button.width >= 48 * density)
                 assertTrue("button $id height", button.height >= 48 * density)
@@ -59,7 +63,8 @@ class PlayerChromeTest {
                 val inset = button.background as InsetDrawable
                 inset.setBounds(0, 0, button.width, button.height)
                 val visibleFraction = inset.drawable!!.bounds.width().toFloat() / button.width
-                assertTrue("surface $id", visibleFraction in .70f.. .85f)
+                assertTrue("surface $id", visibleFraction in .70f.. .90f)
+                assertTrue("oval surface $id", inset.drawable!!.bounds.width() > inset.drawable!!.bounds.height())
             }
             // An edge outside the painted play surface must still activate its original listener.
             val play = view.findViewById<View>(Media3R.id.exo_play_pause)
@@ -77,14 +82,17 @@ class PlayerChromeTest {
         }
     }
 
-    @Test fun extremeAccentsKeepDistinctEdgesOnGraphite() {
-        val color = Color(0xFF17BC99)
-        assertNotEquals(PlayerChrome.outline(color), PlayerChrome.outline(Color(0xFFFF8080)))
-        for (accent in listOf(Color.Black, Color.White, color, Color(0xFF414C55))) {
-            val regular = PlayerChrome.outline(accent)
-            val prominent = PlayerChrome.outline(accent, prominent = true)
-            assertTrue((regular.luminance() + .05f) / (Color(0xFF414C55).luminance() + .05f) >= 2f)
-            assertTrue((prominent.luminance() + .05f) / (Color(0xFF515F69).luminance() + .05f) >= 2f)
+    @Test fun accentHighlightPreservesIconContrastOverBrightAndDarkVideo() {
+        val teal = Color(0xFF17BC99)
+        assertNotEquals(PlayerChrome.controlHighlight(teal), PlayerChrome.controlHighlight(Color(0xFFFF8080)))
+        for (accent in listOf(Color.Black, Color.White, teal, Color(0xFF414C55))) {
+            val highlight = PlayerChrome.controlHighlight(accent)
+            assertTrue(highlight.alpha < 1f)
+            for (frame in listOf(Color.Black, Color.White)) {
+                val surface = highlight.compositeOver(frame)
+                val contrast = (PlayerChrome.text.luminance() + .05f) / (surface.luminance() + .05f)
+                assertTrue("contrast $contrast for $accent on $frame", contrast >= 4.5f)
+            }
         }
     }
 
@@ -210,8 +218,9 @@ class PlayerChromeTest {
             val measurement = "timeline=${timeline.height}px, bar=${bar.height}px, " +
                 "time label=${label.height}px, available=${limit}px"
             assertTrue(measurement, bar.height > 0 && label.height > 0)
-            assertEquals(measurement, bar.height + label.height, timeline.height)
-            assertTrue(measurement, timeline.height < limit && label.bottom <= timeline.height)
+            assertEquals(measurement, maxOf(bar.height, label.height), timeline.height)
+            assertEquals(measurement, (48 * density).toInt(), bar.height)
+            assertTrue(measurement, label.left >= bar.right && label.bottom <= timeline.height)
 
             fun dispatch(action: Int, fraction: Float) {
                 val event = MotionEvent.obtain(0, 0, action, bar.width * fraction, bar.height / 2f, 0)

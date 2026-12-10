@@ -5,8 +5,10 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -16,18 +18,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.jancoo2013.videoplayer.NavGlyph
 import com.jancoo2013.videoplayer.R
 
@@ -84,7 +90,7 @@ internal fun HomeSearchBar(
             requestSearchFocus = false
         }
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = if (expanded) 6.dp else 10.dp)) {
         if (!expanded) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 4.dp),
@@ -106,34 +112,59 @@ internal fun HomeSearchBar(
             }
             return@Column
         }
-        Row(
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        val interaction = remember { MutableInteractionSource() }
+        val inputStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 19.sp)
+        val fieldColors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = colors.surfaceContainerLow,
+            unfocusedContainerColor = colors.surfaceContainerLow,
+            errorContainerColor = colors.surfaceContainerLow,
+            focusedBorderColor = accent
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
             HomeIconControl("back", stringResource(R.string.home_close_search), onClick = onDismiss)
-            OutlinedTextField(
+            BasicTextField(
                 value = draft, onValueChange = onEdit,
-                modifier = Modifier.weight(1f).focusRequester(searchFocus),
-                singleLine = true, shape = RoundedCornerShape(16.dp),
-                isError = error != null,
-                placeholder = { Text("Поиск видео и каналов") },
-                trailingIcon = if (draft.isNotEmpty()) {
-                    { HomeIconControl("clear", stringResource(R.string.home_clear_query)) { onEdit("") } }
-                } else null,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(searchFocus)
+                    .semantics { if (error != null) error(error) },
+                singleLine = true,
+                textStyle = inputStyle.copy(color = colors.onSurface),
+                interactionSource = interaction,
+                cursorBrush = SolidColor(if (error == null) accent else colors.error),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = colors.surfaceContainerLow,
-                    unfocusedContainerColor = colors.surfaceContainerLow,
-                    errorContainerColor = colors.surfaceContainerLow,
-                    focusedBorderColor = accent,
-                    cursorColor = accent
-                )
+                decorationBox = { innerTextField ->
+                    OutlinedTextFieldDefaults.DecorationBox(
+                        value = draft,
+                        innerTextField = innerTextField,
+                        enabled = true,
+                        singleLine = true,
+                        visualTransformation = VisualTransformation.None,
+                        interactionSource = interaction,
+                        isError = error != null,
+                        placeholder = { Text(stringResource(R.string.home_search_placeholder), style = inputStyle) },
+                        trailingIcon = if (draft.isNotEmpty()) {
+                            { HomeIconControl("clear", stringResource(R.string.home_clear_query)) { onEdit("") } }
+                        } else null,
+                        colors = fieldColors,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        container = {
+                            OutlinedTextFieldDefaults.Container(
+                                enabled = true,
+                                isError = error != null,
+                                interactionSource = interaction,
+                                colors = fieldColors,
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                        }
+                    )
+                }
             )
             HomeIconControl("search", stringResource(R.string.search_submit),
                 enabled = draft.isNotBlank(), onClick = onSubmit)
+            overflow()
         }
         if (error != null) {
-            Text(error, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            Text(error, modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
                 color = colors.error, style = MaterialTheme.typography.bodySmall)
         }
     }

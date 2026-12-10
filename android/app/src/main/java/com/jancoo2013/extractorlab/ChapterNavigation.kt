@@ -13,6 +13,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
@@ -89,15 +91,20 @@ internal fun ChapterNavigation(chapters: List<VideoChapters.Chapter>, state: Cha
     val index = VideoChapters.currentIndex(chapters, state.positionMs)
     val previous = VideoChapters.adjacent(chapters, state.positionMs, false)
     val next = VideoChapters.adjacent(chapters, state.positionMs, true)
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(chapters.getOrNull(index)?.title() ?: "Главы видео",
-            style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(onClick = { onSeek(previous) }, enabled = state.canSeek && previous >= 0) { Text("Пред.") }
-            TextButton(onClick = onList) { Text("Главы · ${chapters.size}") }
-            TextButton(onClick = { onSeek(next) }, enabled = state.canSeek && next >= 0 && next < state.durationMs) { Text("След.") }
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextButton(onClick = { onSeek(previous) }, enabled = state.canSeek && previous >= 0,
+            modifier = Modifier.heightIn(min = 48.dp).semantics { onClick(label = "Предыдущая глава", action = null) },
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("Пред.") }
+        TextButton(onClick = onList, modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+            .semantics { onClick(label = "Выбрать главу", action = null) },
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+            Text(chapters.getOrNull(index)?.title() ?: "Главы · ${chapters.size}",
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
+        TextButton(onClick = { onSeek(next) }, enabled = state.canSeek && next >= 0 && next < state.durationMs,
+            modifier = Modifier.heightIn(min = 48.dp).semantics { onClick(label = "Следующая глава", action = null) },
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("След.") }
     }
 }
 
