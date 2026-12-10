@@ -1,0 +1,38 @@
+name: Request private Stream Tube release
+
+on:
+  workflow_run:
+    workflows: [Stream Tube unsigned verification]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  request:
+    if: >-
+      vars.AUTO_RELEASE_REQUEST == 'true' &&
+      github.repository == 'jancoo2013/Stream-Tube-player' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      (github.event.workflow_run.actor.id == github.repository_owner_id ||
+       format('{0}', github.event.workflow_run.actor.id) == vars.RELEASE_PROMOTER_ID)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    environment: private-release-dispatch
+    steps:
+      - name: Request independent verification by the private signer
+        env:
+          GH_TOKEN: ${{ secrets.SIGNING_DISPATCH_TOKEN }}
+          SIGNER_REPOSITORY: ${{ vars.SIGNER_REPOSITORY }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          [[ "$SIGNER_REPOSITORY" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]]
+          gh api --hostname github.com --method POST \
+            "repos/$SIGNER_REPOSITORY/actions/workflows/auto-release.yml/dispatches" \
+            -f ref=main -f "source_run_id=$SOURCE_RUN_ID" -f "source_attempt=$SOURCE_ATTEMPT"

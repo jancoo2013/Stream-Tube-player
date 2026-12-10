@@ -1,7 +1,8 @@
 name: Stream Tube unsigned verification
 
 on:
-  # Approved release source: 35234475edc58ee5b404795a0d20a27f32862b2d
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       upload_unsigned:
@@ -20,11 +21,13 @@ jobs:
   build:
     name: Build and verify unsigned release
     if: >-
-      github.event_name == 'workflow_dispatch' &&
       github.repository == 'jancoo2013/Stream-Tube-player' &&
       github.event.repository.private == false &&
       github.ref == 'refs/heads/main' &&
-      github.actor_id == github.repository_owner_id && github.triggering_actor == github.repository_owner
+      github.triggering_actor == github.actor &&
+      ((github.event_name == 'workflow_dispatch' && github.actor_id == github.repository_owner_id) ||
+       (github.event_name == 'push' && vars.AUTO_RELEASE_BUILD == 'true' &&
+        (github.actor_id == github.repository_owner_id || github.actor_id == vars.RELEASE_PROMOTER_ID)))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -385,7 +388,7 @@ jobs:
           done
 
       - name: Upload unsigned handoff after all verification
-        if: inputs.upload_unsigned
+        if: github.event_name == 'push' || inputs.upload_unsigned
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -395,7 +398,7 @@ jobs:
           retention-days: 1
 
       - name: Record artifact identity
-        if: inputs.upload_unsigned
+        if: github.event_name == 'push' || inputs.upload_unsigned
         env:
           ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
           ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
