@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.first
 import com.jancoo2013.videoplayer.NavGlyph
 import androidx.compose.ui.Alignment
 
+private const val HOME_PAGING_LOG_TAG = "StreamTubeHomePaging"
+
 internal fun homeRecommendationRows(snapshot: FeedSnapshot?, refresh: Int, previousFirst: String?): List<RecRow> {
     val rows = snapshot?.rows.orEmpty()
     if (refresh <= 0 || snapshot?.engine2Used == true) return rows
@@ -376,8 +378,8 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
                 appending = false
             }
             val report = session.pagination.report
-            if (Log.isLoggable("StreamTubeHomePaging", Log.DEBUG)) {
-                Log.d("StreamTubeHomePaging", "$report, rejectedPublications=${session.rejectedPublications}")
+            if (Log.isLoggable(HOME_PAGING_LOG_TAG, Log.DEBUG)) {
+                Log.d(HOME_PAGING_LOG_TAG, "$report, rejectedPublications=${session.rejectedPublications}")
             }
             if (report.state == "provider failure" || report.state == "load failure")
                 appendMessage = "Не удалось загрузить ещё видео. Повторим автоматически."
