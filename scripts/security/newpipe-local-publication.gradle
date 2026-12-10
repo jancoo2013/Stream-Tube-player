@@ -1,14 +1,37 @@
-import org.gradle.api.artifacts.ArtifactRepositoryContainer
+import groovy.xml.XmlSlurper
 
 gradle.settingsEvaluated { settings ->
-    def pluginRepositories = settings.pluginManagement.repositories
-    def dependencyRepositories = settings.dependencyResolutionManagement.repositories
-    [pluginRepositories, dependencyRepositories].each { repositories ->
-        def central = repositories.getByName(ArtifactRepositoryContainer.DEFAULT_MAVEN_CENTRAL_REPO_NAME)
-        repositories.remove(central)
-        central.url = 'https://maven-central.storage-download.googleapis.com/maven2'
-        // The Plugin Portal can redirect Central artifacts to the throttled origin.
-        repositories.addFirst(central)
+    def pins = new XmlSlurper().parse(new File(settings.settingsDir, 'gradle/verification-metadata.xml'))
+    def centralPins = pins.components.component.findAll { component ->
+        def group = component.@group.text()
+        def module = component.@name.text()
+        // The Plugin Portal publishes the verified 0.10.1 JAR. Central has a different archive.
+        def portalModule = group == 'com.google.protobuf' &&
+            module in ['com.google.protobuf.gradle.plugin', 'protobuf-gradle-plugin']
+        !portalModule && !(group == 'com.github.TeamNewPipe' && module == 'nanojson')
+    }
+    def dependencies = settings.dependencyResolutionManagement.repositories
+    [settings.pluginManagement.repositories, dependencies].each { repositories ->
+        repositories.exclusiveContent {
+            forRepository {
+                repositories.maven {
+                    name = 'NewPipePinnedCentralMirror'
+                    url = 'https://maven-central.storage-download.googleapis.com/maven2'
+                }
+            }
+            filter {
+                centralPins.each { pin ->
+                    includeVersion(pin.@group.text(), pin.@name.text(), pin.@version.text())
+                }
+            }
+        }
+    }
+    def jitpack = dependencies.find { it.url.toString() == 'https://jitpack.io' }
+    dependencies.exclusiveContent {
+        forRepositories(jitpack)
+        filter {
+            includeModule('com.github.TeamNewPipe', 'nanojson')
+        }
     }
 }
 
