@@ -2,15 +2,13 @@
 package com.jancoo2013.extractorlab
 
 import android.app.Activity
-import android.graphics.drawable.InsetDrawable
+import android.graphics.Color
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.TextView
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.luminance
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
@@ -20,7 +18,6 @@ import androidx.media3.ui.R as Media3R
 import com.jancoo2013.videoplayer.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -36,7 +33,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 @androidx.annotation.OptIn(UnstableApi::class)
 class PlayerChromeTest {
-    @Test fun compactSurfacesKeepFullSizeTouchTargetsAndEdgeTaps() {
+    @Test fun iconShadowsKeepFullSizeTouchTargetsAndEdgeTaps() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup()
         val player = ExoPlayer.Builder(activity.get()).build()
         val view = PlayerChrome.createView(activity.get())
@@ -55,18 +52,15 @@ class PlayerChromeTest {
             }
             for (id in listOf(Media3R.id.exo_play_pause, Media3R.id.exo_prev,
                 Media3R.id.exo_next, Media3R.id.exo_settings)) {
-                val button = view.findViewById<View>(id)
+                val button = view.findViewById<ImageView>(id)
                 assertTrue("button $id width", button.width >= 48 * density)
                 assertTrue("button $id height", button.height >= 48 * density)
                 assertEquals(1f, button.scaleX, 0f)
                 assertEquals(1f, button.scaleY, 0f)
-                val inset = button.background as InsetDrawable
-                inset.setBounds(0, 0, button.width, button.height)
-                val visibleFraction = inset.drawable!!.bounds.width().toFloat() / button.width
-                assertTrue("surface $id", visibleFraction in .70f.. .90f)
-                assertTrue("oval surface $id", inset.drawable!!.bounds.width() > inset.drawable!!.bounds.height())
+                assertTrue(button.background is PlayerChrome.IconShadow)
+                assertEquals(Color.WHITE, button.imageTintList?.defaultColor)
             }
-            // An edge outside the painted play surface must still activate its original listener.
+            // A tap outside the glyph still reaches Media3's original listener.
             val play = view.findViewById<View>(Media3R.id.exo_play_pause)
             assertTrue(play.isEnabled)
             for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
@@ -79,20 +73,6 @@ class PlayerChromeTest {
             view.player = null
             player.release()
             activity.destroy()
-        }
-    }
-
-    @Test fun accentHighlightPreservesIconContrastOverBrightAndDarkVideo() {
-        val teal = Color(0xFF17BC99)
-        assertNotEquals(PlayerChrome.controlHighlight(teal), PlayerChrome.controlHighlight(Color(0xFFFF8080)))
-        for (accent in listOf(Color.Black, Color.White, teal, Color(0xFF414C55))) {
-            val highlight = PlayerChrome.controlHighlight(accent)
-            assertTrue(highlight.alpha < 1f)
-            for (frame in listOf(Color.Black, Color.White)) {
-                val surface = highlight.compositeOver(frame)
-                val contrast = (PlayerChrome.text.luminance() + .05f) / (surface.luminance() + .05f)
-                assertTrue("contrast $contrast for $accent on $frame", contrast >= 4.5f)
-            }
         }
     }
 

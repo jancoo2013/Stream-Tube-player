@@ -7,7 +7,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -15,8 +14,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -81,21 +78,12 @@ internal class CaptionExportViewModel : ViewModel() {
 
 @Composable
 internal fun CaptionExportButton(enabled: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
     TextButton(enabled = enabled, onClick = onClick,
+        colors = ButtonDefaults.textButtonColors(contentColor = homeAccent(colors, colors.background)),
         modifier = Modifier.heightIn(min = 48.dp).semantics { onClick(label = "Экспорт субтитров", action = null) },
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-        val color = LocalContentColor.current
-        Canvas(Modifier.size(18.dp)) {
-            val x = size.width
-            val y = size.height
-            val w = x * .08f
-            drawLine(color, Offset(x * .5f, y * .1f), Offset(x * .5f, y * .68f), w, StrokeCap.Round)
-            drawLine(color, Offset(x * .25f, y * .43f), Offset(x * .5f, y * .68f), w, StrokeCap.Round)
-            drawLine(color, Offset(x * .75f, y * .43f), Offset(x * .5f, y * .68f), w, StrokeCap.Round)
-            drawLine(color, Offset(x * .17f, y * .86f), Offset(x * .83f, y * .86f), w, StrokeCap.Round)
-        }
-        Spacer(Modifier.width(6.dp))
-        Text("Экспорт")
+        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp)) {
+        Text("Экспорт субтитров", style = MaterialTheme.typography.labelMedium)
     }
 }
 

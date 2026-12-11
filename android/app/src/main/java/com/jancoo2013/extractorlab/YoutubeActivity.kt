@@ -322,7 +322,7 @@ class YoutubeActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Screen(appearance: AppearanceConfig) {
+    internal fun Screen(appearance: AppearanceConfig) {
         val service = playbackService
         val current = service?.active
         val captionVisible = screenVisible && service?.visibleVideo == true
@@ -609,16 +609,16 @@ class YoutubeActivity : ComponentActivity() {
                                 Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                if (chapters.isNotEmpty()) PlayerChrome.Button(onClick = { chaptersOpen = true }) {
-                                    NavGlyph("library", "Главы видео")
+                                if (chapters.isNotEmpty()) PlayerChrome.OverlayButton(onClick = { chaptersOpen = true }) {
+                                    NavGlyph("library", "Главы видео", onVideo = true)
                                 }
-                                PlayerChrome.Button(onClick = openOptions) {
-                                    NavGlyph("settings", "Настройки воспроизведения")
+                                PlayerChrome.OverlayButton(onClick = openOptions) {
+                                    NavGlyph("settings", "Настройки воспроизведения", onVideo = true)
                                 }
-                                if (fullscreen) PlayerChrome.Button(onClick = {
+                                if (fullscreen) PlayerChrome.OverlayButton(onClick = {
                                     attachedPlayerView?.showController()
                                     updateFullscreen(false)
-                                }) { NavGlyph("fullscreen", stringResource(R.string.youtube_exit_fullscreen)) }
+                                }) { NavGlyph("fullscreen", stringResource(R.string.youtube_exit_fullscreen), onVideo = true) }
                             }
                         }
                     }
@@ -629,8 +629,7 @@ class YoutubeActivity : ComponentActivity() {
                             })
                     }
                     if (externalTimeline && showControls) {
-                        PlayerTimeline(player.takeIf { screenVisible }, ::onTimelineScrub, openOptions,
-                            chapters = chapters)
+                        PlayerTimeline(player.takeIf { screenVisible }, ::onTimelineScrub, openOptions)
                     } else if (!hasMedia && !busy) {
                         WatchStartButton(hit)
                     }
@@ -683,49 +682,49 @@ class YoutubeActivity : ComponentActivity() {
         val next = rememberNextVideos(library,hit,selectedRelated,!busy)
         val actionsOwner = rememberRecommendationActions(library)
         Box(modifier) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            item(key="controls:"+hit.id()) {
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val description = hit.shortDescription() ?: watchDescription?.takeIf { it.first == hit.id() }?.second
-                    WatchMetadataHeader(library, hit, publicationDate, description, avatarReady = !busy, onChannel = ::openChannel)
-                    preferredChoice?.let { track ->
-                        val languages = policy?.languages.orEmpty()
-                        if (track.audioLanguage().isNotBlank() && languages.isNotEmpty() && track.audioLanguage() !in languages) {
-                            Text("Озвучка не на выбранном языке: " + AudioChoices.label(track),
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                item(key="controls:"+hit.id()) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val description = hit.shortDescription() ?: watchDescription?.takeIf { it.first == hit.id() }?.second
+                        WatchMetadataHeader(library, hit, publicationDate, description, avatarReady = !busy, onChannel = ::openChannel)
+                        preferredChoice?.let { track ->
+                            val languages = policy?.languages.orEmpty()
+                            if (track.audioLanguage().isNotBlank() && languages.isNotEmpty() && track.audioLanguage() !in languages) {
+                                Text("Озвучка не на выбранном языке: " + AudioChoices.label(track),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
                         }
+                        SaveControls(library, hit) {
+                            if (captions.isNotEmpty()) CaptionExportButton(!busy && !captionExport.saving, onExportCaptions)
+                        }
+                        chapterControls()
+                        if (playbackService?.recovering == true || buffering) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (playbackError != null || playbackService?.recoveryError != null) {
+                            Text("Не удалось загрузить поток.", color = MaterialTheme.colorScheme.error)
+                            if (hasMedia) TextButton(onClick = { playbackService?.refreshStreams(true) },
+                                enabled = playbackService?.recovering == false) { Text(stringResource(R.string.retry)) }
+                        }
+                        if (busy) TextButton(onClick = {
+                            opening = null
+                            cancelRequest()
+                        }) { Text(stringResource(R.string.search_cancel)) }
+                        else if (!hasMedia && choices.isEmpty()) Text(stringResource(R.string.youtube_no_formats))
+                        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        playbackService?.queueError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
-                    SaveControls(library, hit) {
-                        if (captions.isNotEmpty()) CaptionExportButton(!busy && !captionExport.saving, onExportCaptions)
-                    }
-                    chapterControls()
-                    if (playbackService?.recovering == true || buffering) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (playbackError != null || playbackService?.recoveryError != null) {
-                        Text("Не удалось загрузить поток.", color = MaterialTheme.colorScheme.error)
-                        if (hasMedia) TextButton(onClick = { playbackService?.refreshStreams(true) },
-                            enabled = playbackService?.recovering == false) { Text(stringResource(R.string.retry)) }
-                    }
-                    if (busy) TextButton(onClick = {
-                        opening = null
-                        cancelRequest()
-                    }) { Text(stringResource(R.string.search_cancel)) }
-                    else if (!hasMedia && choices.isEmpty()) Text(stringResource(R.string.youtube_no_formats))
-                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    playbackService?.queueError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+                if (next.isNotEmpty()) item { Text("Следующие видео",style=MaterialTheme.typography.titleMedium) }
+                val source = next.map { it.hit }
+                items(next,key={it.hit.id()}) { row ->
+                    RecCard(library, row, { hit ->
+                        if (row.stamp?.current(library.recPolicy.value,library.revision.value) == true)
+                            inspectFromRecommendation(hit, source)
+                    }, !busy, actionsOwner)
                 }
             }
-            if (next.isNotEmpty()) item { Text("Следующие видео",style=MaterialTheme.typography.titleMedium) }
-            val source = next.map { it.hit }
-            items(next,key={it.hit.id()}) { row ->
-                RecCard(library, row, { hit ->
-                    if (row.stamp?.current(library.recPolicy.value,library.revision.value) == true)
-                        inspectFromRecommendation(hit, source)
-                }, !busy, actionsOwner)
-            }
-        }
-        SnackbarHost(actionsOwner.snackbar, Modifier.align(Alignment.BottomCenter))
+            SnackbarHost(actionsOwner.snackbar, Modifier.align(Alignment.BottomCenter))
         }
     }
 

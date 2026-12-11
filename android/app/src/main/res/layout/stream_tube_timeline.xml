@@ -8,8 +8,7 @@
         android:layout_weight="1"
         android:layout_height="48dp"
         app:bar_gravity="center"
-        app:bar_height="5dp"
-        app:ad_marker_width="2dp"
+        app:bar_height="4dp"
         app:scrubber_enabled_size="12dp"
         app:scrubber_dragged_size="16dp"
         app:touch_target_height="48dp" />

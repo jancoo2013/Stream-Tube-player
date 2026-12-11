@@ -4,17 +4,23 @@ package com.jancoo2013.extractorlab
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.BlurMaskFilter
+import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
-import android.graphics.drawable.LayerDrawable
-import android.graphics.drawable.RippleDrawable
-import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -28,9 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.Role
@@ -45,7 +49,6 @@ import kotlin.math.roundToInt
 @androidx.annotation.OptIn(UnstableApi::class)
 internal object PlayerChrome {
     const val CONTROLS_TIMEOUT_MS = 5_000
-    private const val TRACK_RIM_LAYER = 1
 
     private val overlayButtons = intArrayOf(
         Media3R.id.exo_prev, Media3R.id.exo_next, Media3R.id.exo_settings,
@@ -60,13 +63,8 @@ internal object PlayerChrome {
     private val secondaryText = Color(0xFFE2E2E4)
     val panelShape = RoundedCornerShape(12.dp)
 
-    private val buttonBase = Color(0xEB1C1C1E)
-    private val buttonHighlight = Color(0xEB343436)
-    private val track = Color(0xFF1D252D)
-    private val bufferedTrack = Color(0xFF303841)
-    private val trackRim = Color(0xFF64717C)
-    private val lightTrack = Color(0xFFE0E6EB)
-    private val lightBufferedTrack = Color(0xFFF4F7F9)
+    private val track = Color(0xFF3B3B3B)
+    private val lightTrack = Color(0xFFDBDBDB)
 
     private class OverlayBars(context: Context, private val bottomBar: View) : FrameLayout(context) {
         private val bottomParams = bottomBar.layoutParams as LayoutParams
@@ -103,14 +101,6 @@ internal object PlayerChrome {
             applyPanel(insetX = 6, insetY = 9)
             val topPadding = paddingTop
             val bottomPadding = paddingBottom
-            val railRim = GradientDrawable().apply { cornerRadius = pixels(6).toFloat() }
-            background = LayerDrawable(arrayOf(background, railRim)).apply {
-                paddingMode = LayerDrawable.PADDING_MODE_STACK
-                setLayerHeight(TRACK_RIM_LAYER, pixels(7))
-                setLayerGravity(TRACK_RIM_LAYER, Gravity.FILL_HORIZONTAL or Gravity.CENTER_VERTICAL)
-                // The native seek bounds leave room for the scrubber at each end.
-                setLayerInset(TRACK_RIM_LAYER, pixels(23), 0, pixels(23), 0)
-            }
             val timelinePadding = pixels(14)
             setPadding(timelinePadding, topPadding, timelinePadding, bottomPadding)
         }
@@ -147,24 +137,18 @@ internal object PlayerChrome {
                 fontFeatureSettings = "tnum"
             }
         }
+        view.findViewById<View>(Media3R.id.exo_controls_background)?.background = null
         for (id in overlayButtons) {
-            view.findViewById<View>(id)?.apply {
+            view.findViewById<ImageView>(id)?.apply {
                 val play = id == Media3R.id.exo_play_pause
-                val capsule = GradientDrawable().apply {
-                    orientation = GradientDrawable.Orientation.TOP_BOTTOM
-                    cornerRadius = pixels(24).toFloat()
-                }
-                val ripple = RippleDrawable(ColorStateList.valueOf(0x35FFFFFF), capsule, null)
-                val horizontalInset = pixels(if (play) 4 else 6)
-                val verticalInset = pixels(if (play) 7 else 8)
-                background = InsetDrawable(ripple, horizontalInset, verticalInset, horizontalInset, verticalInset)
+                background = IconShadow(this)
+                imageTintList = ColorStateList.valueOf(text.toArgb())
                 minimumWidth = pixels(48)
                 minimumHeight = pixels(48)
                 val iconInset = pixels(if (play) 9 else 12)
                 setPadding(iconInset, iconInset, iconInset, iconInset)
             }
         }
-        tintOverlay(view, Color.Transparent)
         return view
     }
 
@@ -182,34 +166,16 @@ internal object PlayerChrome {
     }
 
     fun applyAccent(view: PlayerView, accent: Color) {
-        tintOverlay(view, accent)
         view.findViewById<DefaultTimeBar>(Media3R.id.exo_progress)?.let { applyTimeBarAccent(it, accent) }
     }
 
-    private fun tintOverlay(view: PlayerView, accent: Color) {
-        for (id in overlayButtons) {
-            val button = view.findViewById<View>(id) ?: continue
-            val ripple = (button.background as? InsetDrawable)?.drawable as? RippleDrawable ?: continue
-            val surface = ripple.getDrawable(0) as? GradientDrawable ?: continue
-            surface.colors = intArrayOf(controlHighlight(accent).toArgb(), buttonBase.toArgb())
-        }
-    }
-
     fun applyTimeBarAccent(bar: DefaultTimeBar, accent: Color) {
-        // Keep the played and scrubber RGB exact. Pick the neutral rail with greater contrast,
-        // including against the buffered portion, for black, white and mid-tone accents.
-        val lightNeutral = minOf(contrast(accent, lightTrack), contrast(accent, lightBufferedTrack)) >
-            minOf(contrast(accent, track), contrast(accent, bufferedTrack))
-        val railRim = (bar.background as? LayerDrawable)?.getDrawable(TRACK_RIM_LAYER) as? GradientDrawable
-        railRim?.setColor((if (lightNeutral) lightTrack else trackRim).toArgb())
+        val rail = if (contrast(accent, lightTrack) > contrast(accent, track)) lightTrack else track
         bar.setPlayedColor(accent.toArgb())
         bar.setScrubberColor(accent.toArgb())
-        bar.setUnplayedColor((if (lightNeutral) lightTrack else track).toArgb())
-        bar.setBufferedColor((if (lightNeutral) lightBufferedTrack else bufferedTrack).toArgb())
+        bar.setUnplayedColor(rail.toArgb())
+        bar.setBufferedColor(rail.toArgb())
     }
-
-    internal fun controlHighlight(accent: Color): Color =
-        lerp(buttonHighlight, accent.copy(alpha = buttonHighlight.alpha), .16f * accent.alpha)
 
     private fun contrast(first: Color, second: Color): Float {
         val a = first.luminance() + .05f
@@ -218,28 +184,75 @@ internal object PlayerChrome {
     }
 
     @Composable
-    fun Button(
-        onClick: () -> Unit,
-        overVideo: Boolean = true,
-        content: @Composable () -> Unit
-    ) {
+    fun OverlayButton(onClick: () -> Unit, content: @Composable () -> Unit) {
+        Box(
+            modifier = Modifier.size(48.dp).clickable(
+                interactionSource = null, indication = null, role = Role.Button, onClick = onClick
+            ),
+            contentAlignment = Alignment.Center
+        ) {
+            CompositionLocalProvider(LocalContentColor provides text, content = content)
+        }
+    }
+
+    @Composable
+    fun Button(onClick: () -> Unit, content: @Composable () -> Unit) {
         val colors = MaterialTheme.colorScheme
-        val top = if (overVideo) controlHighlight(colors.primary) else colors.surfaceContainerHigh
-        val bottom = if (overVideo) buttonBase else colors.surfaceContainer
         Box(
             modifier = Modifier.size(48.dp).clickable(role = Role.Button, onClick = onClick),
             contentAlignment = Alignment.Center
         ) {
             Box(
                 modifier = Modifier.size(width = 40.dp, height = 34.dp).clip(CircleShape)
-                    .background(Brush.verticalGradient(listOf(top, bottom))),
+                    .background(colors.surfaceContainerHigh).border(1.dp, colors.outlineVariant, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                CompositionLocalProvider(LocalContentColor provides if (overVideo) text else colors.onSurface) {
+                CompositionLocalProvider(LocalContentColor provides colors.onSurface) {
                     content()
                 }
             }
         }
+    }
+
+    // Draw only the blurred glyph silhouette underneath Media3's image. Reading the
+    // current drawable also handles play/pause and fullscreen icon changes.
+    internal class IconShadow(private val button: ImageView) : Drawable() {
+        private val density = button.resources.displayMetrics.density
+        private val blur = Paint().apply {
+            maskFilter = BlurMaskFilter(1.2f * density, BlurMaskFilter.Blur.NORMAL)
+        }
+        private val shadow = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { alpha = 220 }
+        private val offset = IntArray(2)
+        private var lastIcon: Drawable? = null
+        private var lastIconWidth = 0
+        private var lastIconHeight = 0
+        private var mask: Bitmap? = null
+
+        override fun draw(canvas: Canvas) {
+            val icon = button.drawable ?: return
+            val bounds = icon.bounds
+            if (bounds.isEmpty) return
+            if (lastIcon !== icon || lastIconWidth != bounds.width() || lastIconHeight != bounds.height()) {
+                val glyph = Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888)
+                icon.draw(Canvas(glyph).apply { translate(-bounds.left.toFloat(), -bounds.top.toFloat()) })
+                mask = glyph.extractAlpha(blur, offset).apply { density = Bitmap.DENSITY_NONE }
+                lastIcon = icon
+                lastIconWidth = bounds.width()
+                lastIconHeight = bounds.height()
+            }
+            val bitmap = mask ?: return
+            val save = canvas.save()
+            canvas.translate(button.paddingLeft.toFloat(), button.paddingTop.toFloat())
+            canvas.concat(button.imageMatrix)
+            canvas.drawBitmap(bitmap, bounds.left + offset[0].toFloat(),
+                bounds.top + offset[1] + .8f * density, shadow)
+            canvas.restoreToCount(save)
+        }
+
+        override fun setAlpha(alpha: Int) { shadow.alpha = alpha }
+        override fun setColorFilter(colorFilter: ColorFilter?) { shadow.colorFilter = colorFilter }
+        @Deprecated("Deprecated in Android")
+        override fun getOpacity() = PixelFormat.TRANSLUCENT
     }
 
     private fun View.applyPanel(insetX: Int, insetY: Int) {

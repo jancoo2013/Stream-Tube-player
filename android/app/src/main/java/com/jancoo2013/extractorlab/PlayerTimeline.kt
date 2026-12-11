@@ -16,7 +16,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
@@ -35,15 +34,14 @@ import kotlin.math.ceil
 
 @Composable
 @androidx.annotation.OptIn(UnstableApi::class)
-internal fun PlayerTimeline(player: Player?, onScrub: (Boolean) -> Unit, onSettings: () -> Unit,
-    chapters: List<VideoChapters.Chapter> = emptyList()) {
+internal fun PlayerTimeline(player: Player?, onScrub: (Boolean) -> Unit, onSettings: () -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
     val colors = MaterialTheme.colorScheme
     val shape = PlayerChrome.panelShape
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
             .clip(shape)
-            .background(Brush.verticalGradient(listOf(colors.surfaceContainerHigh, colors.surfaceContainer)))
+            .background(colors.surfaceContainer)
             .padding(start = 8.dp, end = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -55,14 +53,11 @@ internal fun PlayerTimeline(player: Player?, onScrub: (Boolean) -> Unit, onSetti
             update = {
                 it.onScrub = onScrub
                 it.bind(player)
-                it.setChapters(chapters)
                 it.setTimeColor(colors.onSurfaceVariant)
                 PlayerChrome.applyTimeBarAccent(it.timeBar, accent)
-                it.timeBar.setAdMarkerColor(colors.onSurface.toArgb())
-                it.timeBar.setPlayedAdMarkerColor(colors.onSurfaceVariant.toArgb())
             }
         )
-        PlayerChrome.Button(onClick = onSettings, overVideo = false) {
+        PlayerChrome.Button(onClick = onSettings) {
             NavGlyph("settings", "Настройки воспроизведения")
         }
     }
@@ -90,11 +85,6 @@ internal class PlayerTimelineView(context: Context) : LinearLayout(context) {
     private val formatter = Formatter(formatBuffer, Locale.getDefault())
     private var player: Player? = null
     private var scrubPosition: Long? = null
-    private var chapters = emptyList<VideoChapters.Chapter>()
-    private var markerDuration = Long.MIN_VALUE
-    private var markerTimes = LongArray(0)
-    private var playedMarkers = BooleanArray(0)
-    private var playedMarkerCount = 0
     var onScrub: (Boolean) -> Unit = {}
     private var displayedSecond = -1L
     private var displayedDuration = Long.MIN_VALUE
@@ -131,28 +121,6 @@ internal class PlayerTimelineView(context: Context) : LinearLayout(context) {
                 }
             }
         })
-    }
-
-    fun setChapters(newChapters: List<VideoChapters.Chapter>) {
-        if (chapters == newChapters) return
-        chapters = newChapters
-        markerDuration = Long.MIN_VALUE
-        refresh()
-    }
-
-    private fun updateChapterMarkers(duration: Long, position: Long) {
-        val rebuilt = markerDuration != duration
-        if (rebuilt) {
-            markerDuration = duration
-            markerTimes = chapters.map { it.startMs() }.filter { it > 0 && it < duration }
-                .distinct().sorted().toLongArray()
-            playedMarkers = BooleanArray(markerTimes.size)
-        }
-        val count = markerTimes.indexOfFirst { it > position }.let { if (it < 0) markerTimes.size else it }
-        if (!rebuilt && count == playedMarkerCount) return
-        playedMarkerCount = count
-        for (index in playedMarkers.indices) playedMarkers[index] = index < count
-        timeBar.setAdGroupTimesMs(markerTimes, playedMarkers, markerTimes.size)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -192,7 +160,6 @@ internal class PlayerTimelineView(context: Context) : LinearLayout(context) {
         val duration = current?.contentDuration?.takeIf { it > 0 } ?: C.TIME_UNSET
         val position = current?.contentPosition?.coerceAtLeast(0) ?: 0L
         timeBar.setDuration(duration)
-        updateChapterMarkers(duration, position)
         timeBar.isEnabled = duration != C.TIME_UNSET &&
             current?.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) == true
         timeBar.setPosition(position)

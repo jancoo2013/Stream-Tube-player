@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.jancoo2013.extractorlab
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -10,14 +9,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
+import com.jancoo2013.videoplayer.NavGlyph
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -61,51 +59,36 @@ internal fun chapterTime(ms: Long): String {
 }
 
 @Composable
-internal fun ChapterRail(chapters: List<VideoChapters.Chapter>, state: ChapterPlayback,
-    modifier: Modifier = Modifier) {
-    val active = MaterialTheme.colorScheme.primary
-    val inactive = MaterialTheme.colorScheme.outlineVariant
-    val duration = state.durationMs
-    if (chapters.isEmpty() || duration <= 0) return
-    val boundaries = remember(chapters, duration) {
-        (listOf(0L) + chapters.map { it.startMs() }.filter { it in 1L until duration } + duration).distinct().sorted()
-    }
-    Canvas(modifier.fillMaxWidth().height(4.dp)) {
-        val gap = 2.dp.toPx()
-        for ((start, end) in boundaries.zipWithNext()) {
-            val x = (start.toDouble() / duration * size.width).toFloat()
-            val right = (end.toDouble() / duration * size.width).toFloat()
-            val w = (right - x - if (end == duration) 0f else gap).coerceAtLeast(0f)
-            if (w <= 0f) continue
-            drawRect(inactive, Offset(x, 0f), Size(w, size.height))
-            val played = ((state.positionMs - start).toDouble() / (end - start)).coerceIn(0.0, 1.0)
-            if (played > 0) drawRect(active, Offset(x, 0f), Size(w * played.toFloat(), size.height))
+internal fun ChapterNavigation(chapters: List<VideoChapters.Chapter>, state: ChapterPlayback,
+    onSeek: (Long) -> Unit, onList: () -> Unit, modifier: Modifier = Modifier) {
+    if (chapters.isEmpty()) return
+    val previous = VideoChapters.adjacent(chapters, state.positionMs, false)
+    val next = VideoChapters.adjacent(chapters, state.positionMs, true)
+    val colors = MaterialTheme.colorScheme
+    val actionColors = ButtonDefaults.textButtonColors(contentColor = homeAccent(colors, colors.background))
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextButton(onClick = { onSeek(previous) }, enabled = state.canSeek && previous >= 0,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            colors = actionColors, contentPadding = PaddingValues(4.dp)) {
+            NavGlyph("back", "Предыдущая глава", iconSize = 20.dp)
+        }
+        TextButton(onClick = onList, modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+            .semantics { onClick(label = "Выбрать главу", action = null) },
+            colors = actionColors, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+            ChapterActionLabel("Оглавление")
+        }
+        TextButton(onClick = { onSeek(next) }, enabled = state.canSeek && next >= 0 && next < state.durationMs,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            colors = actionColors, contentPadding = PaddingValues(4.dp)) {
+            NavGlyph("forward", "Следующая глава", iconSize = 20.dp)
         }
     }
 }
 
 @Composable
-internal fun ChapterNavigation(chapters: List<VideoChapters.Chapter>, state: ChapterPlayback,
-    onSeek: (Long) -> Unit, onList: () -> Unit, modifier: Modifier = Modifier) {
-    if (chapters.isEmpty()) return
-    val index = VideoChapters.currentIndex(chapters, state.positionMs)
-    val previous = VideoChapters.adjacent(chapters, state.positionMs, false)
-    val next = VideoChapters.adjacent(chapters, state.positionMs, true)
-    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        TextButton(onClick = { onSeek(previous) }, enabled = state.canSeek && previous >= 0,
-            modifier = Modifier.heightIn(min = 48.dp).semantics { onClick(label = "Предыдущая глава", action = null) },
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("Пред.") }
-        TextButton(onClick = onList, modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-            .semantics { onClick(label = "Выбрать главу", action = null) },
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-            Text(chapters.getOrNull(index)?.title() ?: "Главы · ${chapters.size}",
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        TextButton(onClick = { onSeek(next) }, enabled = state.canSeek && next >= 0 && next < state.durationMs,
-            modifier = Modifier.heightIn(min = 48.dp).semantics { onClick(label = "Следующая глава", action = null) },
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("След.") }
-    }
+private fun ChapterActionLabel(label: String) {
+    Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
 }
 
 @Composable
@@ -115,7 +98,6 @@ internal fun ChapterDialog(chapters: List<VideoChapters.Chapter>, state: Chapter
     AlertDialog(onDismissRequest = onClose, title = { Text("Главы видео") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChapterRail(chapters, state)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     val previous = VideoChapters.adjacent(chapters, state.positionMs, false)
                     val next = VideoChapters.adjacent(chapters, state.positionMs, true)

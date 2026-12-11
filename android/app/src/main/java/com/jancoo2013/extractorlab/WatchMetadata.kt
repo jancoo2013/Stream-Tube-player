@@ -126,53 +126,50 @@ internal fun WatchMetadataHeader(
 ) {
     val id = hit.channelId()?.takeIf(NetworkPolicy::validChannelId)
     val channelName = watchChannelLabel(hit.channel())
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val compact = maxWidth < 360.dp
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         val typography = MaterialTheme.typography
-        // Keep base sizes bounded by panel width. Android applies its own font scaling to sp.
+        // Android applies the user’s font scaling to these base sp values.
         val titleStyle = typography.titleLarge.copy(
-            fontSize = if (compact) 17.sp else 19.sp,
-            lineHeight = if (compact) 21.sp else 23.sp,
+            fontSize = 17.sp,
+            lineHeight = 22.sp,
             fontWeight = FontWeight.SemiBold
         )
         val descriptionStyle = typography.bodyMedium.copy(
-            fontSize = if (compact) 13.sp else 14.sp,
-            lineHeight = if (compact) 17.sp else 18.sp
+            fontSize = 13.sp,
+            lineHeight = 17.sp
         )
         val channelStyle = typography.titleMedium.copy(
-            fontSize = if (compact) 14.sp else 15.sp,
-            lineHeight = if (compact) 18.sp else 19.sp
+            fontSize = 14.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.Medium
         )
         val metadataStyle = typography.bodySmall.copy(
-            fontSize = if (compact) 11.sp else 12.sp,
-            lineHeight = if (compact) 14.sp else 15.sp
+            fontSize = 12.sp,
+            lineHeight = 15.sp
         )
         val colors = MaterialTheme.colorScheme
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            ExpandableWatchText(hit.title().orEmpty(), titleStyle, colors.onSurface, collapsedLines = 2)
-            val published = publicationDate ?: hit.date()
-            val dateLabel = published?.let { stringResource(R.string.youtube_published, it) }
-                ?: stringResource(R.string.youtube_date_unknown)
-            val viewsLabel = if (hit.views() >= 0) stringResource(R.string.youtube_views,
-                java.text.NumberFormat.getIntegerInstance().format(hit.views())) else null
-            Text(listOfNotNull(viewsLabel, dateLabel).joinToString(" · "),
-                style = metadataStyle, color = colors.onSurfaceVariant)
-            Row(
-                Modifier.fillMaxWidth().studioPanel(radius = 14.dp, elevation = 4.dp)
-                    .heightIn(min = 48.dp)
-                    .then(if (id != null) Modifier.clickable { onChannel(id) } else Modifier)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                WatchChannelAvatar(library, id, channelName, avatarReady, size = 36.dp)
-                Text(channelName, modifier = Modifier.weight(1f), style = channelStyle,
-                    color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (id != null) Text("›", style = titleStyle, color = colors.primary)
-            }
-            if (!description.isNullOrBlank()) {
-                ExpandableWatchText(description, descriptionStyle, colors.onSurfaceVariant, collapsedLines = 2)
-            }
+        ExpandableWatchText(hit.title().orEmpty(), titleStyle, colors.onSurface, collapsedLines = 2)
+        val published = publicationDate ?: hit.date()
+        val dateLabel = published?.let { stringResource(R.string.youtube_published, it) }
+            ?: stringResource(R.string.youtube_date_unknown)
+        val viewsLabel = if (hit.views() >= 0) stringResource(R.string.youtube_views,
+            java.text.NumberFormat.getIntegerInstance().format(hit.views())) else null
+        Text(listOfNotNull(viewsLabel, dateLabel).joinToString(" · "),
+            style = metadataStyle, color = colors.onSurfaceVariant)
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .then(if (id != null) Modifier.clickable { onChannel(id) } else Modifier)
+                .padding(horizontal = 2.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            WatchChannelAvatar(library, id, channelName, avatarReady, size = 32.dp)
+            Text(channelName, modifier = Modifier.weight(1f), style = channelStyle,
+                color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (id != null) Text("›", style = titleStyle, color = colors.primary)
+        }
+        if (!description.isNullOrBlank()) {
+            ExpandableWatchText(description, descriptionStyle, colors.onSurfaceVariant, collapsedLines = 2)
         }
     }
 }

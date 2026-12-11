@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
 /** Snapshot counts for the four existing local collections; never loads every video. */
@@ -99,12 +100,12 @@ internal fun ShelfPage(library: Library, page: Destination, open: (LabProvider.H
 internal fun SaveControls(library: Library, hit: LabProvider.Hit, additional: @Composable () -> Unit) {
     val revision by library.revision.collectAsState()
     val marks by produceState<Set<String>>(emptySet(), hit.id(), revision) { value = library.read { marked(hit.id()) } }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
         listOf(Destination.FAVORITES, Destination.LATER).forEach { page ->
             val shelf = requireNotNull(page.shelf)
             FilterChip(selected = shelf.key in marks, onClick = {
                 library.toggleShelf(shelf, hit)
-            }, label = { Text(page.label) })
+            }, label = { Text(page.label, style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.sp)) })
         }
         additional()
     }

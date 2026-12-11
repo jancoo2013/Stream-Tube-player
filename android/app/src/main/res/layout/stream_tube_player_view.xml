@@ -4,7 +4,9 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     app:bar_gravity="center"
-    app:bar_height="7dp"
+    app:bar_height="4dp"
+    app:play_icon="@drawable/player_overlay_play"
+    app:pause_icon="@drawable/player_overlay_pause"
     app:scrubber_enabled_size="16dp"
     app:scrubber_dragged_size="20dp"
     app:touch_target_height="48dp" />
