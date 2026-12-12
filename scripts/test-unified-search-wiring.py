@@ -95,12 +95,29 @@ class UnifiedSearchWiring(unittest.TestCase):
         self.assertIn("pageFooter(browser.videos)", channels)
         self.assertIn("HomeRefreshButton(refreshEnabled", controls)
         self.assertLess(self.home.index("HomeFeedControls("), self.home.index("LazyColumn("))
-        self.assertRegex(self.home, r"onRefresh = refreshFeed@\{[\s\S]*?refresh\+\+")
-        self.assertIn("session.scrollAnchor = null", self.home)
-        self.assertEqual(self.home.count("list.requestScrollToItem(0)"), 2)
+        click = self.home.split("onRefresh = refreshFeed@{", 1)[1].split("\n        })", 1)[0]
+        self.assertIn("refresh++", click)
+        self.assertNotRegex(click, r"resetPage\s*\(|list\.(?:requestScrollToItem|scrollToItem|animateScrollToItem)\s*\(")
+        self.assertNotRegex(click, r"session\.(?:scrollAnchor\s*=|exposed\.clear\(|capture\s*=)|\blimit\s*=(?!=)")
         self.assertIn("LaunchedEffect(refresh, online, policy)", self.home)
         self.assertIn("refreshRecommendations(library", self.home)
         self.assertNotIn("refreshRecommendations(", self.results)
+
+    def test_home_refresh_resets_only_after_accepted_replacement(self):
+        effect = self.home.split("LaunchedEffect(refresh, online, policy) {", 1)[1].split("\n    }", 1)[0]
+        code = " ".join(re.sub(r"//.*", "", effect).split())
+        self.assertIn("var waiting = manual && replacements == 0 && expected != null && expected.current(library)", code)
+        self.assertIn("val initial = if (waiting) checkNotNull(expected).copy(refresh = generation) else local "
+                      "if (initial.policy != currentPolicy || !publish(expected, initial)) return@LaunchedEffect "
+                      "fun resetPage() { session.scrollAnchor = null session.exposed.clear() "
+                      "limit = HOME_REFRESH_PAGE list.requestScrollToItem(0) } "
+                      "if (manual && !waiting && retained == null) resetPage()", code)
+        self.assertIn("val novelty = homeRefreshNovelty(before, next.feed.rows).replacements "
+                      "if (!waiting || novelty > 0) { if (!publish(latest, next)) break "
+                      "if (waiting) resetPage() waiting = false }", code)
+        # No unconditional reset elsewhere in the refresh effect.
+        self.assertEqual(re.findall(r"\bresetPage\s*\(", code), ["resetPage("] * 3)
+        self.assertEqual(code.count("list.requestScrollToItem(0)"), 1)
 
     def test_search_language_preferences_are_in_the_overflow(self):
         self.assertIn("overflow = { LanguagePreferencesButton(library, languagePolicy) }", self.unified)
