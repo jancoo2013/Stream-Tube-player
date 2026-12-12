@@ -275,17 +275,25 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import xml.etree.ElementTree as ET
-          classes = [('HomePaginationIntegrationTest',11),('Rec16IntegrationTest',2),('HomeImpressionsTest',6),('HomeSaturationFeedTest',1),('HomeSaturationReplayTest',1),('HomeSaturationTest',6),('Rec07CandidatePaginationTest',6),('HomeFeedPagingTest',7),('RepeatRecommendationsTest',6),('SessionFeedIntegrationTest',13),('SessionPreferencesTest',15),('RecommendationIntegrationTest',23),('NegativeFeedbackTest',3),('NegativeFeedbackIntegrationTest',5),('RecommendationFeedbackIntegrationTest',5),('Rec10DiscoveryTest',4),('WeightedTopicDiversityTest',6),
+          minimum_tests = [('HomePaginationIntegrationTest',13),('Rec16IntegrationTest',2),('HomeImpressionsTest',6),('HomeSaturationFeedTest',1),('HomeSaturationReplayTest',1),('HomeSaturationTest',6),('Rec07CandidatePaginationTest',6),('HomeFeedPagingTest',7),('RepeatRecommendationsTest',6),('SessionFeedIntegrationTest',13),('SessionPreferencesTest',15),('RecommendationIntegrationTest',23),('NegativeFeedbackTest',3),('NegativeFeedbackIntegrationTest',5),('RecommendationFeedbackIntegrationTest',5),('Rec10DiscoveryTest',4),('WeightedTopicDiversityTest',6),
                      ('ImportedWatchIndexTest',3),('Rec06ProductionTest',11),('AudioChoicesTest',4),('TakeoutArchiveTest',11),
                      ('CandidateCatalogIntegrationTest',2),('CandidateCatalogRetentionTest',3),('Rec07FeedDiversityTest',4),('UpgradePersistenceTest',1),('AdaptiveDiscoveryTest',4),
                      ('AdaptiveDiscoveryIntegrationTest',3),('Rec07DiscoveryComparisonTest',1),('CurrentEngineDefaultTest',3),('VideoThumbnailFallbackTest',6),('HomeRefreshTest',5),('TakeoutSubscriptionImportRegressionTest',6),('TakeoutSubscriptionsTest',4)]
+          required_home_pagination_tests = {
+              'refreshedTailKeepsVisibleLocalReplacementsAndExcludesPreviousPage',
+              'offlineEmptyAndRetainedEntry',
+          }
           for variant in ('testDebugUnitTest','testReleaseUnitTest'):
-              for cls, count in classes:
+              for cls, minimum in minimum_tests:
                   path = Path('android/app/build/test-results', variant,
                               'TEST-com.jancoo2013.extractorlab.' + cls + '.xml')
                   suite = ET.parse(path).getroot()
-                  assert int(suite.get('tests',0)) == count, (variant, cls, suite.attrib)
+                  count = int(suite.get('tests', 0))
+                  assert count >= minimum, (variant, cls, f'expected at least {minimum} tests', suite.attrib)
                   assert all(int(suite.get(key,0)) == 0 for key in ('failures','errors','skipped')), (variant, cls, suite.attrib)
+                  if cls == 'HomePaginationIntegrationTest':
+                      missing = required_home_pagination_tests - {case.get('name') for case in suite.findall('testcase')}
+                      assert not missing, (variant, cls, 'missing required tests', sorted(missing))
                   print(variant, cls, count, 'passed')
           PY
 
