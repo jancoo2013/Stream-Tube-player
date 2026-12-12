@@ -79,6 +79,36 @@ class HomePaginationIntegrationTest {
         }
     }
 
+    @Test fun refreshedTailKeepsVisibleLocalReplacementsAndExcludesPreviousPage() = runBlocking {
+        val home = Home("refresh-tail")
+        home.seed(13)
+        val previous = home.rendered().toSet()
+        val rotation = home.session.capture!!.policy.takeoutRevision
+        val local = readHomeCapture(home.library, 1, rotation, previous, previous, now = home.clock)
+        assertEquals(3, homeRefreshNovelty(previous, local.feed.rows).replacements)
+        val pinned = local.feed.rows.take(2).map { it.hit.id() }
+        home.library.catalogChange { writeCache("public:other", ids(14..40), home.clock) }
+        val next = readHomeCapture(home.library, 1, rotation, previous, previous, retained = local,
+            exposed = pinned.toSet(), rerank = true, refreshTail = true, now = home.clock)
+        assertEquals(pinned, next.feed.rows.take(2).map { it.hit.id() })
+        assertEquals(HOME_REFRESH_PAGE, homeRefreshNovelty(previous, next.feed.rows).replacements)
+        assertEquals(next.feed.rows.size, next.feed.rows.distinctBy { it.hit.id() }.size)
+    }
+
+    @Test fun offlineEmptyAndRetainedEntry() = runBlocking {
+        val home = Home("retained")
+        home.initialize()
+        assertTrue(home.rendered().isEmpty())
+        assertEquals(FeedStatus.OFFLINE_EMPTY, feedStatus(true, 0, false, true))
+        home.seed(40)
+        val capture = home.session.capture
+        assertEquals(HOME_RESERVE, capture!!.feed.rows.size - home.limit)
+        assertSame(capture, home.session.reusable(home.library, 0))
+        assertNull(home.session.reusable(home.library, 1))
+        home.library.change { excludeRecommendation(capture.feed.rows.first().hit, false) }
+        assertNull(home.session.reusable(home.library, 0))
+    }
+
     @Test fun prefetchesProviderBeforeTwentyRenderedRowsAreExhaustedAndContinuesToThreeHundred() = runBlocking {
         verifyContinuousFeed("three-hundred", 300)
     }

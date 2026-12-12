@@ -25,8 +25,8 @@ android {
         applicationId = "com.jancoo2013.videoplayer"
         minSdk = 33
         targetSdk = catalog.findVersion("targetSdk").get().requiredVersion.toInt()
-        versionCode = 44
-        versionName = "1.7.4"
+        versionCode = 45
+        versionName = "1.7.5"
         ndk { abiFilters += "arm64-v8a" }
     }
 

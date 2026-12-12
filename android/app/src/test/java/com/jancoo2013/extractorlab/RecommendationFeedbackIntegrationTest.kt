@@ -92,14 +92,16 @@ class RecommendationFeedbackIntegrationTest {
         // candidate to survive in the first page after its score was reduced.
         val baseline = readHomeCapture(library, 0, 0, emptySet(), emptySet(), first,
             exposed = exposed, rerank = true)
-        val beforeTail = baseline.feed.rows.drop(prefix.size)
+        assertEquals(HOME_REFRESH_PAGE + HOME_RESERVE, baseline.feed.rows.size - prefix.size)
+        val beforeTail = baseline.feed.rows.drop(prefix.size).take(HOME_REFRESH_PAGE)
         assertEquals("Baseline page size", HOME_REFRESH_PAGE, beforeTail.size)
         val rejected = beforeTail.first { it.hit.title().contains("Quantum") }.hit
         val beforeRelated = beforeTail.count { it.hit.title().contains("Quantum") && it.hit.id() != rejected.id() }
         assertTrue("Baseline must contain independent related alternatives", beforeRelated > 0)
         library.change { excludeRecommendation(rejected, false) }
         val updated = readHomeCapture(library, 0, 0, emptySet(), emptySet(), first, exposed = exposed)
-        val afterTail = updated.feed.rows.drop(prefix.size)
+        assertEquals(HOME_REFRESH_PAGE + HOME_RESERVE, updated.feed.rows.size - prefix.size)
+        val afterTail = updated.feed.rows.drop(prefix.size).take(HOME_REFRESH_PAGE)
         assertTrue("Feedback revision must advance", updated.feedbackRevision > first.feedbackRevision)
         assertEquals("Exposed prefix must retain its order", prefixIds, updated.feed.rows.take(prefix.size).map { it.hit.id() })
         assertFalse("Exact exclusion must hold", updated.feed.rows.any { it.hit.id() == rejected.id() })

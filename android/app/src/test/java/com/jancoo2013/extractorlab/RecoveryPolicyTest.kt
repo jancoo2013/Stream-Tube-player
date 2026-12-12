@@ -12,6 +12,29 @@ class RecoveryPolicyTest {
         assertTrue(RecoveryPolicy.retryExtraction("HTTP_503"))
         assertFalse(RecoveryPolicy.retryExtraction("AgeRestrictedContentException"))
     }
+    @Test fun freshMediaOnlyAndIndependentFallbacks() {
+        assertTrue(RecoveryPolicy.refreshMedia(403, false))
+        for (status in listOf(401, 429, 451)) assertFalse(RecoveryPolicy.refreshMedia(status, false))
+        assertFalse(RecoveryPolicy.retryExtraction("HTTP_403"))
+        assertFalse(RecoveryPolicy.retryExtraction("HTTP_429"))
+        fun media(video: String, quality: String = "720p", audio: String = "a") =
+            LabProvider.Candidate(quality, video, audio, audio, "ru", "", "ORIGINAL")
+        val old = media("v1")
+        val fresh = media("v2")
+        val lower = media("v3", "360p")
+        val failures = RejectedMedia()
+        failures.reject("v1", listOf(old), old)
+        assertEquals(fresh, AudioChoices.recover(failures.eligible(listOf(old, fresh, lower)), old))
+        failures.reject("v2", listOf(fresh), fresh)
+        assertEquals(lower, AudioChoices.recover(failures.eligible(listOf(media("v4"), lower)), fresh))
+        val audio = RejectedMedia()
+        audio.reject("a", listOf(old), old)
+        val replacement = media("v1", audio = "b")
+        assertEquals(replacement, AudioChoices.recover(audio.eligible(listOf(old, replacement)), old))
+        assertNull(AudioChoices.recover(audio.eligible(listOf(old, lower)), old))
+        assertFalse(RecoveryPolicy.message("https://invalid/?token=secret").contains("secret"))
+    }
+
     @Test fun retriesAreBoundedUntilReset() {
         val budget = RetryBudget()
         assertEquals(1000L, budget.nextDelayMs())

@@ -6,6 +6,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.schabi.newpipe.extractor.Page
 
+internal const val HOME_RESERVE = 24
 private const val HOME_PREFETCH_ROWS = 8
 private const val HOME_DISCOVERY_INTERVAL_MS = 750L
 
@@ -142,7 +143,7 @@ internal class HomePagination(
             if (visible.size > limit && !update(HomePageRead.PREPARE)) return stale()
             expose()
             if (!valid()) return stale()
-            if (visible.size - exposedLimit >= HOME_PREFETCH_ROWS) return 0L
+            if (visible.size - exposedLimit >= HOME_RESERVE - HOME_REFRESH_PAGE) return 0L
 
             val beforeLocal = capture
             if (!update(HomePageRead.APPEND)) return stale()

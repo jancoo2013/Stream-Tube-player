@@ -51,7 +51,7 @@ internal object PlayerChrome {
     const val CONTROLS_TIMEOUT_MS = 5_000
 
     private val overlayButtons = intArrayOf(
-        Media3R.id.exo_prev, Media3R.id.exo_next, Media3R.id.exo_settings,
+        Media3R.id.exo_settings,
         Media3R.id.exo_play_pause,
         Media3R.id.exo_fullscreen, Media3R.id.exo_minimal_fullscreen,
         Media3R.id.exo_overflow_show, Media3R.id.exo_overflow_hide
@@ -87,6 +87,12 @@ internal object PlayerChrome {
         val view = LayoutInflater.from(context).inflate(R.layout.stream_tube_player_view, null) as PlayerView
         view.controllerAutoShow = false
         view.controllerShowTimeoutMs = CONTROLS_TIMEOUT_MS
+        view.setShowPreviousButton(false)
+        view.setShowNextButton(false)
+        // Detach the touch targets too. Controller updates cannot make them visible again.
+        for (id in intArrayOf(Media3R.id.exo_prev, Media3R.id.exo_next)) {
+            view.findViewById<View>(id)?.let { (it.parent as ViewGroup).removeView(it) }
+        }
         view.setShowRewindButton(false)
         view.setShowFastForwardButton(false)
         view.setShowSubtitleButton(false)

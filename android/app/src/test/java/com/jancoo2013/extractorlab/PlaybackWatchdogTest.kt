@@ -135,13 +135,35 @@ class PlaybackWatchdogTest {
         assertEquals(fixture.refreshed, fixture.service.active?.choice)
     }
 
+    @Test fun unexpired403RefreshesOnceAndResumes() = withStalledSource(positionMs = 2100L) { fixture ->
+        val service = fixture.service
+        service.player.setPlaybackSpeed(1.5f)
+        fixture.failNativeSource(403)
+        assertTrue(service.recovering)
+        assertEquals(null, service.recoveryError)
+        fixture.advanceSeconds(1)
+        assertEquals(1, fixture.extractions)
+        assertEquals(fixture.refreshed, service.active?.choice)
+        assertTrue(service.player.playWhenReady)
+        assertEquals(2100L, service.player.currentPosition)
+        assertEquals(1.5f, service.player.playbackParameters.speed, 0f)
+        fixture.unblockNativeSource()
+    }
+
+    @Test fun rateLimitStopsWithoutExtraction() = withStalledSource { fixture ->
+        fixture.failNativeSource(429)
+        fixture.advanceSeconds(45)
+        assertEquals(0, fixture.extractions)
+        assertEquals("HTTP_429", fixture.service.recoveryError)
+    }
+
     @Test fun permanentHttpErrorRejectsAnInFlightWatchdogResult() = withStalledSource { fixture ->
-        withPendingExtraction(fixture) { fixture.failNativeSource(403) }
+        withPendingExtraction(fixture) { fixture.failNativeSource(401) }
 
         fixture.report("permanent_http_error")
         assertEquals(1, fixture.extractions)
         assertEquals(fixture.original, fixture.service.active?.choice)
-        assertEquals("HTTP_403", fixture.service.recoveryError)
+        assertEquals("HTTP_401", fixture.service.recoveryError)
     }
 
     private fun withPendingExtraction(fixture: Fixture, test: () -> Unit) {

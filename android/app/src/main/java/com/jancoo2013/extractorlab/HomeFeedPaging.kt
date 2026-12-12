@@ -68,7 +68,13 @@ internal data class HomeFeedCapture(
 
 internal data class HomeScrollAnchor(val refresh: Int, val videoId: String, val index: Int, val offset: Int)
 
-internal class HomeFeedSession {
+internal class HomeFeedSession(
+    val fetchPage: suspend (String, org.schabi.newpipe.extractor.Page?) -> LabProvider.SearchResult = ::discover
+) {
+    fun reusable(library: Library, refresh: Int) = capture?.takeIf {
+        it.refresh == refresh && it.current(library) && !it.needsSessionRerank(library.sessionRevision.value)
+    }
+
     var capture by mutableStateOf<HomeFeedCapture?>(null)
     // Structural exposure protects the scroll prefix even for fleeting visibility.
     val exposed = mutableSetOf<String>()
@@ -165,6 +171,7 @@ internal suspend fun readHomeCapture(
     saturationScope: Pair<LearningPolicy, Long>? = null,
     saturationInput: HomeSaturationInput? = null,
     now: Long = System.currentTimeMillis(),
+    refreshTail: Boolean = false,
 ): HomeFeedCapture = library.read {
     val p = policy()
     val scopeMatches = saturationScope == (p to library.homeImpressionRevision.value)
@@ -180,13 +187,14 @@ internal suspend fun readHomeCapture(
     val discardedTail = if (reorder) old?.feed?.rows.orEmpty().drop(prefix.size).map { it.hit.id() } else emptyList()
     val seen = old?.seenIds.orEmpty() - discardedTail.toSet()
     val feed = when {
-        old != null -> recommendations(now = now, retainedHomeRows = prefix, homeSeenIds = seen,
-            homeAppendLimit = if (append || reorder) HOME_REFRESH_PAGE else 0, homeSeed = refresh.toLong(),
-            saturationInput = saturation)
-        rotationTakeoutRevision == p.takeoutRevision && previousPage.isNotEmpty() ->
+        (old == null || refreshTail) && rotationTakeoutRevision == p.takeoutRevision && previousPage.isNotEmpty() ->
             homeRefreshRecommendations(previousPage, refreshImpressions, now = now, seed = refresh.toLong(),
-                impressionIds = refreshImpressions, saturationInput = saturation)
-        else -> recommendations(now = now, homeSeed = refresh.toLong(), saturationInput = saturation)
+                impressionIds = refreshImpressions, saturationInput = saturation, pinned = prefix, seen = seen)
+        old != null -> recommendations(now = now, retainedHomeRows = prefix, homeSeenIds = seen,
+            homeAppendLimit = if (append || reorder) HOME_REFRESH_PAGE + HOME_RESERVE else 0, homeSeed = refresh.toLong(),
+            saturationInput = saturation)
+        else -> recommendations(now = now, homeSeed = refresh.toLong(), saturationInput = saturation,
+            homeAppendLimit = HOME_REFRESH_PAGE + HOME_RESERVE)
     }
     val recheckAt = when {
         old != null && !reorder -> old.sessionRecheckAt

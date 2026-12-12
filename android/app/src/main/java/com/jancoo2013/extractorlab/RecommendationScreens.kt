@@ -133,6 +133,20 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
     openRecommended: (LabProvider.Hit, List<LabProvider.Hit>) -> Unit = open,
     playbackActive: Boolean = false,
     session: HomeFeedSession) {
+    val entered = remember(session) { SystemClock.elapsedRealtime() }
+    fun trace(event: String) {
+        if (Log.isLoggable(HOME_PAGING_LOG_TAG, Log.DEBUG))
+            Log.d(HOME_PAGING_LOG_TAG, "$event elapsedMs=${SystemClock.elapsedRealtime() - entered}")
+    }
+    LaunchedEffect(session, list) {
+        trace("entry")
+        snapshotFlow { session.capture?.feed?.rows?.isNotEmpty() == true }.first { it }
+        trace("first publication")
+        snapshotFlow { list.layoutInfo.visibleItemsInfo.any { item ->
+            (item.key as? String)?.let(NetworkPolicy::validId) == true
+        } }.first { it }
+        trace("first visible card")
+    }
     val revision by library.revision.collectAsState()
     val invalidation by library.homeInvalidation.collectAsState()
     val viewingRevision by library.viewingRevision.collectAsState()
@@ -193,7 +207,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
         library.recPolicy.value?.let { it to library.homeImpressionRevision.value }
 
     suspend fun readFeed(retained: HomeFeedCapture? = null, append: Boolean = false, rerank: Boolean = false,
-                         prepareTail: Boolean = false): HomeFeedCapture {
+                         prepareTail: Boolean = false, refreshTail: Boolean = false): HomeFeedCapture {
         val requestedRefresh = refresh
         val rotation = rotationTakeoutRevision
         val previous = previousPage.toSet()
@@ -204,13 +218,14 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
         if (prepareTail && retained != null && retained.current(library) && saturation == null && !retained.saturationApplied &&
             !retained.needsSessionRerank(library.sessionRevision.value)) return retained
         val reorder = rerank || (prepareTail && (saturation != null || retained?.saturationApplied == true))
+        val start = SystemClock.elapsedRealtime()
         return readWithHomeExposure(retained, exposed = {
             if (session.capture?.refresh == requestedRefresh) session.exposed.addAll(displayedIds())
             session.exposed.toSet()
         }, rerank = reorder) { exposed ->
             readHomeCapture(library, requestedRefresh, rotation, previous, recent, retained, append, exposed, reorder,
-                impressionScope, saturation)
-        }
+                impressionScope, saturation, refreshTail = refreshTail)
+        }.also { trace("local ranking ms=${SystemClock.elapsedRealtime() - start}") }
     }
 
     fun restoreScroll(previous: HomeFeedCapture, next: HomeFeedCapture) {
@@ -226,17 +241,20 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
 
     fun publish(expected: HomeFeedCapture?, result: HomeFeedCapture): Boolean {
         val accepted = session.publish(expected, result, refresh, result.current(library))
+        if (!accepted) trace("rejected stale publication count=${session.rejectedPublications}")
         if (accepted && expected != null) restoreScroll(expected, result)
         return accepted
     }
 
-    // One publication per completed discovery batch. Catalog-only revisions do not
-    // empty the visible list; other mutations still invalidate its admission.
+    // Catalog writes are coalesced by the discovery owner. Hard changes must still
+    // revalidate the displayed feed while a slow request is outstanding.
     LaunchedEffect(revision, invalidation, viewingRevision, sessionRevision, feedback.revision, policy, playbackActive, online, loading, appending, refresh) {
-        if (policy == null || loading || appending || playbackActive) return@LaunchedEffect
+        if (policy == null || playbackActive) return@LaunchedEffect
         val old = session.capture
-        if (old != null && old.refresh == refresh && old.current(library) &&
-            !old.needsSessionRerank(sessionRevision)) return@LaunchedEffect
+        if ((loading || appending) && (old == null || old.refresh != refresh || old.policy != policy ||
+                (old.invalidation == invalidation && old.feedbackRevision == feedback.revision &&
+                    old.sessionRevision == sessionRevision && old.viewing == viewingRevision))) return@LaunchedEffect
+        if (session.reusable(library, refresh) != null) return@LaunchedEffect
         try {
             val result = readFeed(old)
             publish(old, result)
@@ -256,28 +274,52 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
         partial = false
         refreshMessage = ""
         try {
+            val generation = refresh
             val before = if (manual) previousPage.toSet() else emptySet()
             val expected = session.capture
-            val old = expected?.takeIf { !manual && it.refresh == refresh }
-            var result = RefreshOutcome(0, 0)
-            var refreshed = readFeed(old)
-            val impressionScope = currentImpressionScope()
-            val exposed = if (recentRefreshRevision == impressionScope?.second)
-                recentRefreshIds.toSet() else emptySet()
-            if (!manual || homeRefreshNovelty(before, refreshed.feed.rows).replacements < HOME_REFRESH_PAGE) {
-                result = refreshRecommendations(library, manual, importRevision = importRevision,
-                    exposedIds = if (manual) exposed else emptySet(), impressionScope = impressionScope)
-                refreshed = readFeed(old)
-                if (manual && result.requests > result.failures &&
-                    homeRefreshNovelty(before, refreshed.feed.rows).replacements < HOME_REFRESH_PAGE &&
-                    library.recPolicy.value == currentPolicy) {
-                    val extra = refreshRecommendations(library, true, exposedIds = exposed, impressionScope = impressionScope)
-                    result = RefreshOutcome(result.requests + extra.requests, result.failures + extra.failures)
-                    refreshed = readFeed()
-                }
+            val retained = expected?.takeIf { it.refresh == generation }
+            val local = session.reusable(library, generation) ?: readFeed(retained)
+            val replacements = homeRefreshNovelty(before, local.feed.rows).replacements
+            var waiting = manual && replacements == 0 && expected != null && expected.current(library)
+            // Keep the current page actionable until a genuinely different page wins.
+            val initial = if (waiting) checkNotNull(expected).copy(refresh = generation) else local
+            if (initial.policy != currentPolicy || !publish(expected, initial)) return@LaunchedEffect
+            fun resetPage() {
+                session.scrollAnchor = null
+                session.exposed.clear()
+                limit = HOME_REFRESH_PAGE
+                list.requestScrollToItem(0)
             }
-            if (refreshed.policy != currentPolicy || !publish(expected, refreshed)) return@LaunchedEffect
-            if (manual) list.requestScrollToItem(0)
+            if (manual && !waiting && retained == null) resetPage()
+            val impressionScope = currentImpressionScope()
+            val exposed = if (manual && recentRefreshRevision == impressionScope?.second)
+                recentRefreshIds.toSet() else emptySet()
+            var result = RefreshOutcome(0, 0)
+            if (!manual || replacements < HOME_REFRESH_PAGE) {
+                trace("discovery start")
+                try {
+                    for (attempt in 0 until (if (manual) 2 else 1)) {
+                        val batch = refreshRecommendations(library, manual, importRevision = importRevision,
+                            exposedIds = exposed, impressionScope = impressionScope, fetchPage = session.fetchPage)
+                        result = RefreshOutcome(result.requests + batch.requests, result.failures + batch.failures)
+                        if (generation != refresh || library.recPolicy.value != currentPolicy) {
+                            trace("rejected obsolete discovery")
+                            return@LaunchedEffect
+                        }
+                        if (batch.requests <= batch.failures) break
+                        val latest = session.capture ?: break
+                        val next = if (waiting) readFeed()
+                            else readFeed(latest, rerank = true, refreshTail = manual)
+                        val novelty = homeRefreshNovelty(before, next.feed.rows).replacements
+                        if (!waiting || novelty > 0) {
+                            if (!publish(latest, next)) break
+                            if (waiting) resetPage()
+                            waiting = false
+                        }
+                        if (!manual || novelty >= HOME_REFRESH_PAGE) break
+                    }
+                } finally { trace("discovery complete") }
+            }
             partial = result.failures > 0
             refreshMessage = homeRefreshError(result.requests, result.failures).orEmpty()
         } catch (cancel: CancellationException) { throw cancel }
@@ -346,6 +388,7 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
     LaunchedEffect(list, online, policy, refresh, playbackActive) {
         session.pagination.connectivity(online)
         if (policy == null || playbackActive) return@LaunchedEffect
+        var localEnd: HomeFeedCapture? = null
         while (true) {
             snapshotFlow {
                 val current = session.capture
@@ -354,15 +397,33 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
                 val lastCard = list.layoutInfo.visibleItemsInfo.lastOrNull {
                     (it.key as? String)?.let(NetworkPolicy::validId) == true
                 }?.index
-                !returnToTop.active && !loading && current != null && current.refresh == refresh && current.policy == policy &&
-                    (online || preparedCount > rendered) &&
+                !returnToTop.active && current != null && current.refresh == refresh && current.policy == policy &&
+                    ((online && !loading) || preparedCount > rendered ||
+                        (current !== localEnd && rendered > 0 && current.feed.eligibleUnseen > 0)) &&
                     shouldAdvanceHome(lastCard, rendered, list.firstVisibleItemIndex >= rendered)
             }.first { it }
             if (returnToTop.active) continue
+            if (loading || !online) {
+                // Reveal the reserve without waiting for the network or starting another discovery.
+                // Once exhausted, try the remaining local inventory once per distinct capture.
+                val old = session.capture ?: continue
+                if (preparedCount > visibleCount) {
+                    limit = minOf(limit + HOME_REFRESH_PAGE, preparedCount)
+                } else {
+                    localEnd = old
+                    try {
+                        val next = readFeed(old, append = true)
+                        if (next.feed.rows.size > old.feed.rows.size) publish(old, next)
+                    } catch (cancel: CancellationException) { throw cancel }
+                    catch (_: Exception) { partial = true }
+                }
+                withFrameNanos { }
+                continue
+            }
             appending = true
             appendMessage = ""
             val retry = try {
-                session.pagination.advance(library, { refresh }, limit, online,
+                session.pagination.advance(library, { refresh }, limit, online, fetchPage = session.fetchPage,
                     read = { old, mode ->
                         readFeed(old, append = mode == HomePageRead.APPEND, prepareTail = mode == HomePageRead.PREPARE)
                     }, reveal = { limit = it }, onPublished = ::restoreScroll)
@@ -412,10 +473,12 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
             } finally { session.impressions.pause() }
         }
     }
+    val canRefresh = online && policy != null && (!loading ||
+        (visibleRows.isNotEmpty() && capture?.refresh == refresh && refresh == 0))
     Column(Modifier.fillMaxSize()) {
-        HomeFeedControls(library, policy, refreshEnabled = online && !loading && policy != null, onRefresh = refreshFeed@{
+        HomeFeedControls(library, policy, refreshEnabled = canRefresh, onRefresh = refreshFeed@{
             val currentPolicy = policy ?: return@refreshFeed
-            if (!online || loading) return@refreshFeed
+            if (!canRefresh) return@refreshFeed
 
             previousPage = ArrayList(visibleRows.take(limit).map { it.hit.id() })
             val impressionScope = currentImpressionScope()
@@ -424,19 +487,14 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
                 session.impressions.recentIds(impressionScope, SystemClock.elapsedRealtime()).toList())
             rotationTakeoutRevision = currentPolicy.takeoutRevision
             session.impressions.pause()
-            session.exposed.clear()
-            session.scrollAnchor = null
             // Change generation synchronously, before a suspended pagination turn can publish.
             loading = true
             refresh++
-            limit = HOME_REFRESH_PAGE
-            // Apply the jump on remeasure, overriding key-based preservation and cancelling a fling.
-            list.requestScrollToItem(0)
         })
-        if (loading || status == FeedStatus.LOADING) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (refreshMessage.isNotEmpty()) Text(refreshMessage, style = MaterialTheme.typography.bodySmall)
-        else if (status == FeedStatus.PARTIAL || status == FeedStatus.OFFLINE_EMPTY)
-            Text("Часть источников недоступна. Сохранённые видео доступны.")
+        if (status == FeedStatus.LOADING) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (visibleRows.isEmpty() && refreshMessage.isNotEmpty()) Text(refreshMessage, style = MaterialTheme.typography.bodySmall)
+        else if (status == FeedStatus.OFFLINE_EMPTY)
+            Text("Источники недоступны. Повтори попытку позже.")
         if (home?.importedWatchIndexUnavailable == true)
             Text("Индекс просмотров YouTube недоступен. Повторно импортируй историю после удаления старого импорта.",
                 style = MaterialTheme.typography.bodySmall)
@@ -458,7 +516,6 @@ internal fun HomeRecommendations(library: Library, online: Boolean, list: LazyLi
                     }
                     items(visible,key={it.hit.id()}) { row ->
                         RecCard(library, row, openCard@{ hit ->
-                            if (capture?.refresh != refresh) return@openCard
                             if (capture.current(library)) openRecommended(hit, source)
                             else scope.launch {
                                 // Revalidate a tap during catalog writes; never stamp a stale queue as current.

@@ -57,6 +57,11 @@ class YoutubePlaybackService : MediaSessionService() {
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val budget = RetryBudget()
+    private var rejectedMedia = RejectedMedia()
+    private fun resetRetries() {
+        budget.reset()
+        rejectedMedia = RejectedMedia()
+    }
     private val advance = PlaybackAdvanceGate()
     private var advanceJob: Job? = null
     internal var playbackQueue: PlaybackQueue? = null
@@ -355,7 +360,7 @@ class YoutubePlaybackService : MediaSessionService() {
         canUndo = false
         player.seekTo(position)
     }
-    private val healthy = Runnable { if (player.isPlaying) budget.reset() }
+    private val healthy = Runnable { if (player.isPlaying) resetRetries() }
     private var lastBuffered = 0L
     private val stall = object : Runnable {
         override fun run() {
@@ -475,12 +480,15 @@ class YoutubePlaybackService : MediaSessionService() {
             advance.error()
             cancelAdvance()
             val expired = RecoveryPolicy.expired(http?.dataSpec?.uri?.toString(), System.currentTimeMillis() / 1000)
-            val retry = if (http != null) RecoveryPolicy.retryHttp(http.responseCode, expired)
+            val retry = if (http != null) RecoveryPolicy.refreshMedia(http.responseCode, expired)
                 else error.errorCode in setOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                     PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT, PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
                     PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE, PlaybackException.ERROR_CODE_TIMEOUT,
                     PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED)
             if (retry) {
+                if (http != null && item != null && (http.responseCode == 403 || expired)) {
+                    rejectedMedia.reject(http.dataSpec.uri.toString(), item.choices, item.choice)
+                }
                 // Reuse an in-flight watchdog request when the loader now needs the same recovery.
                 watchdogRecovery = false
                 refreshStreams(false)
@@ -890,7 +898,7 @@ class YoutubePlaybackService : MediaSessionService() {
             completed = false
         }
         cancelRecovery()
-        budget.reset()
+        resetRetries()
         installSource(item, position, autoplay, initialBits = if (automatic) initialBitrate() else null, cause = cause)
     }
 
@@ -1010,7 +1018,7 @@ class YoutubePlaybackService : MediaSessionService() {
         if (recovering) return
         val trace = activeTrace()
         trace?.add(REFRESH_START, if (manual) 1 else if (fromWatchdog) 2 else 0)
-        if (manual) budget.reset()
+        if (manual) resetRetries()
         recovering = true
         watchdogRecovery = fromWatchdog
         recoveryError = null
@@ -1041,9 +1049,12 @@ class YoutubePlaybackService : MediaSessionService() {
                     }
                     val current = active ?: return@launch
                     if (ticket != recoveryGeneration || current.hit.id() != original.hit.id()) return@launch
-                    val choices = result.candidates().sortedByDescending { QualityOrder.height(it.label()) }
+                    val choices = rejectedMedia.eligible(result.candidates()).sortedByDescending { QualityOrder.height(it.label()) }
                     val choice = AudioChoices.recover(choices, current.choice)
-                    if (choice == null) { recoveryError = "NO_STREAM"; return@launch }
+                    if (choice == null) {
+                        recoveryError = "NO_STREAM"
+                        return@launch
+                    }
                     watchdogRecovery = false
                     installSource(current.copy(hit = current.hit.enrich(result.metadata()), choices = choices, choice = choice, date = result.date() ?: current.date,
                         captions = result.captions(), summary = result.summary(), diagnostic = "Потоки обновлены", audioOnly = choice.audio(),

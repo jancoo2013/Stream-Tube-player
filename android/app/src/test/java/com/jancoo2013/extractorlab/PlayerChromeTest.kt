@@ -50,8 +50,11 @@ class PlayerChromeTest {
                 Media3R.id.exo_subtitle)) {
                 assertEquals("removed control $id", View.GONE, view.findViewById<View>(id).visibility)
             }
-            for (id in listOf(Media3R.id.exo_play_pause, Media3R.id.exo_prev,
-                Media3R.id.exo_next, Media3R.id.exo_settings)) {
+            view.hideController()
+            view.showController()
+            assertTrue(view.findViewById<View>(Media3R.id.exo_prev) == null)
+            assertTrue(view.findViewById<View>(Media3R.id.exo_next) == null)
+            for (id in listOf(Media3R.id.exo_play_pause, Media3R.id.exo_settings)) {
                 val button = view.findViewById<ImageView>(id)
                 assertTrue("button $id width", button.width >= 48 * density)
                 assertTrue("button $id height", button.height >= 48 * density)

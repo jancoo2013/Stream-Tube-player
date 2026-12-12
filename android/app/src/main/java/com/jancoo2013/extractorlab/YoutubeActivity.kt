@@ -322,7 +322,7 @@ class YoutubeActivity : ComponentActivity() {
     }
 
     @Composable
-    internal fun Screen(appearance: AppearanceConfig) {
+    internal fun Screen(appearance: AppearanceConfig, homeFeedSession: HomeFeedSession = remember { HomeFeedSession() }) {
         val service = playbackService
         val current = service?.active
         val captionVisible = screenVisible && service?.visibleVideo == true
@@ -371,7 +371,6 @@ class YoutubeActivity : ComponentActivity() {
         val searchList = rememberLazyListState()
         // Save refresh state while opening video, search or Library.
         val feedState = rememberSaveableStateHolder()
-        val homeFeedSession = remember { HomeFeedSession() }
         val channelList = key(channelBrowser.id) { rememberLazyListState() }
         val destination = navigation.destination
         val focus = LocalFocusManager.current
@@ -700,8 +699,8 @@ class YoutubeActivity : ComponentActivity() {
                         }
                         chapterControls()
                         if (playbackService?.recovering == true || buffering) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        if (playbackError != null || playbackService?.recoveryError != null) {
-                            Text("Не удалось загрузить поток.", color = MaterialTheme.colorScheme.error)
+                        if (playbackService?.recovering != true && (playbackError != null || playbackService?.recoveryError != null)) {
+                            Text(RecoveryPolicy.message(playbackService?.recoveryError ?: playbackError), color = MaterialTheme.colorScheme.error)
                             if (hasMedia) TextButton(onClick = { playbackService?.refreshStreams(true) },
                                 enabled = playbackService?.recovering == false) { Text(stringResource(R.string.retry)) }
                         }
